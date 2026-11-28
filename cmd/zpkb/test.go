@@ -177,6 +177,12 @@ type testRequest struct {
 	// request under a seed, which left ~15 packages NOT-RUN and no staged
 	// artifact tested.
 	Provision func(specs []string) (string, error)
+	// Built and ResolveDep are the build runner's (build.Runner.Built and
+	// .ResolveDep): they let the test find a dependency built earlier in the SAME
+	// run by its hash, and put its lib directories on the loader path. Nil Built
+	// asks the store; nil ResolveDep adds no loader path (see testLoaderPrefixes).
+	Built      map[string]string
+	ResolveDep func(project, constraint string) (string, error)
 	// Run executes the generated script; nil uses the package default, which
 	// is the same pure-Go interpreter a build runs under.
 	Run func(scriptPath string, env []string) error
@@ -273,7 +279,8 @@ func runRecipeTest(req testRequest, stdout, stderr io.Writer) (testState, error)
 		shimDir = ""
 	}
 
-	script, err := renderTest(req.Recipe, req.Project, ver, tag, req.Target, paths, box, req.RecipeDir, req.ZpkxBin, shimDir, req.Staged, req.Provision)
+	script, err := renderTest(req.Recipe, req.Project, ver, tag, req.Target, paths, box, req.RecipeDir, req.ZpkxBin, shimDir, req.Staged, req.Provision,
+		testLoaderPrefixes(req, ver, stderr))
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return testNotRun, err
@@ -349,7 +356,7 @@ func withDist(env []string, dist string) []string {
 // renderTest turns the recipe's test node into the runnable script.
 func renderTest(rec *pantry.Recipe, project, ver, tag string, tgt target.Target,
 	paths config.Paths, box, recipeDir, zpkxBin, shimDir string, staged bool,
-	provision func([]string) (string, error)) (string, error) {
+	provision func([]string) (string, error), loader []string) (string, error) {
 	// {{prefix}} is the INSTALLED prefix, not the build's staging directory.
 	// That is the whole difference between this and a build: the test reads
 	// the package where a consumer would find it, so a file the build made and
@@ -438,6 +445,7 @@ func renderTest(rec *pantry.Recipe, project, ver, tag string, tgt target.Target,
 		BashPath:      "/bin/bash",
 		ShimDir:       shimDir,
 		Host:          target.Host(),
+		LinkPrefixes:  loader,
 	}
 	if provision != nil {
 		// ⛔ UNDER A SEED THE FACTORY INSTALLS THE TEST CLOSURE, NOT THE SCRIPT. A
@@ -452,6 +460,35 @@ func renderTest(rec *pantry.Recipe, project, ver, tag string, tgt target.Target,
 		opts.Provisioned, opts.Env = true, env
 	}
 	return buildscript.WrapTest(opts), nil
+}
+
+// testLoaderPrefixes are the install prefixes whose lib and lib64 go on the
+// test's LD_LIBRARY_PATH: the package's runtime dependencies and the test's own
+// dependencies, resolved exactly as the build resolves them (DepTokensBuilt, with
+// the run's Built map) and filtered by the build's own build.LinkPrefixes.
+//
+// The test environment is composed from a registry, and a dependency built
+// earlier in the same run is in none (--stage-only publishes nothing), so
+// libxcrypt built minutes before perl was missing from perl's test: `bin/perl:
+// error while loading shared libraries: libcrypt.so.1` (seed pass 1f). The build
+// already had this line; the test did not.
+//
+// A resolution failure costs the extra directories, not the test: it is
+// reported and the test runs with the environment it would have had.
+func testLoaderPrefixes(req testRequest, ver string, stderr io.Writer) []string {
+	if req.ResolveDep == nil {
+		// A standalone `zpkb test` resolves nothing it was not asked to: 1894 of
+		// the 1905 test blocks would pay a registry round-trip per dependency, and
+		// a 503 would turn a passing test into one that never ran. Only the
+		// factory, whose runner already resolved these, asks.
+		return nil
+	}
+	_, resolved, err := build.DepTokensBuilt(req.Recipe.Dependencies, testDepMap(req.Recipe.Test), req.Target, config.ZpkgDir(), req.ResolveDep, ver, req.Built)
+	if err != nil {
+		fmt.Fprintln(stderr, "warning: loader path of the test dependencies:", err)
+		return nil
+	}
+	return build.LinkPrefixes(resolved)
 }
 
 // writeShims is a seam: the shims are symlinks, and the only way they fail to

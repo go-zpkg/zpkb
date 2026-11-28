@@ -66,13 +66,13 @@ func httpDoRetrying(req *http.Request) (*http.Response, error) {
 // with that failure (Skipped), without a dial.
 func httpDoRetryingHost(req *http.Request) (*http.Response, error) {
 	host := req.URL.Host
-	if first := breaker.open(host); first != nil {
+	if first := httpretry.Hosts.Open(host); first != nil {
 		return nil, &TransientError{Host: host, Skipped: true, Err: first}
 	}
 	resp, err := httpDoRetryingAttempts(req)
 	var te *TransientError
 	if errors.As(err, &te) {
-		breaker.trip(host, te)
+		httpretry.Hosts.Trip(host, te)
 	}
 	return resp, err
 }

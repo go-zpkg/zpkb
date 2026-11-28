@@ -100,6 +100,14 @@ type TestWrapOptions struct {
 	// and recorded in the seed ledger the plan signs.
 	Provisioned bool
 	Env         string
+	// LinkPrefixes are the resolved install prefixes of the package's runtime
+	// dependencies and of its test dependencies. Their lib and lib64 directories
+	// are appended to LD_LIBRARY_PATH (the build's own loaderPathLine), because a
+	// dependency built earlier in the SAME run is installed but in no registry, so
+	// the environment composed from the registry does not contain it: perl's
+	// `bin/perl: error while loading shared libraries: libcrypt.so.1` with
+	// libxcrypt built minutes before (seed pass 1f).
+	LinkPrefixes []string
 }
 
 // Specs are the package specs (`name@constraint`, no `+`) of the test closure,
@@ -202,6 +210,9 @@ func WrapTest(o TestWrapOptions) string {
 		fmt.Fprintf(&b, "export ZPKGX=%q\n", o.ZpkxBin) // retired spelling
 	}
 
+	// Appended after the eval and BEFORE the package's own directories are put
+	// first, so the closure's order is what it was and this only adds what it lacks.
+	b.WriteString(loaderPathLine(o.LinkPrefixes))
 	if p := o.PackagePrefix; p != "" {
 		fmt.Fprintf(&b, "export PATH=%q\"${PATH:+:$PATH}\"\n", p+"/bin:"+p+"/sbin")
 		fmt.Fprintf(&b, "export LD_LIBRARY_PATH=%q\"${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\"\n", p+"/lib:"+p+"/lib64")
