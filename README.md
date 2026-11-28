@@ -202,6 +202,11 @@ wrong thing:
   contain, naming who asks. A binary that wants one cannot start, and it says
   so only when something runs it. The s390x second generation met
   `libselinux.so.1` twice, a full build apart, before this existed.
+  `--require-sonames` turns the report into a refusal (exit 1, after the
+  list): a bootstrap seed whose tool needs a library nothing stages — grep
+  without `libpcre2-8.so.0`, libpsl on `libicuuc.so.71`, pass 1f's exit 127 on
+  the ca-certs, openssl, zstd and libxml2 tests — fails at staging, not hours
+  into a build. Off by default: a tree may carry an ELF for another purpose.
 - it says when a prefix is **already** on disk and will not be re-installed.
   `artifact.InstallFor` treats the existence of `<project>/v<ver>-h<hash>` as
   "already present", so a tree left half-written by a run that died — and
