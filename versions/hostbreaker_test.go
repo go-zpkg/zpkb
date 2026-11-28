@@ -305,3 +305,19 @@ func TestGNUMirrorIsAskedOnlyWhenItCanHelp(t *testing.T) {
 		t.Errorf("503 mirror: err=%v log=%q", err, logbuf.String())
 	}
 }
+
+// With the variable unset the mirror is ftpmirror.gnu.org, path and query kept;
+// "none" switches it off like "off".
+func TestGNUMirrorDefaultsToFtpmirror(t *testing.T) {
+	breakerEnv(t)
+	osGetenv = func(string) string { return "" }
+	r, _ := http.NewRequest(http.MethodGet, "https://ftp.gnu.org/gnu/m4/?C=M", nil)
+	m, ok := gnuMirrorRequest(r)
+	if !ok || m.URL.String() != "https://ftpmirror.gnu.org/gnu/m4/?C=M" {
+		t.Fatalf("default mirror request = %v ok=%v", m, ok)
+	}
+	osGetenv = func(string) string { return " None/ " }
+	if _, ok := gnuMirrorRequest(r); ok {
+		t.Error("none did not switch the mirror off")
+	}
+}
