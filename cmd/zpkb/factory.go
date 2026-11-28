@@ -1916,7 +1916,10 @@ func (f *factory) runPublishedTest(rec *pantry.Recipe, proj, ver, hash string, s
 		Dist:   dist,
 		// Under a seed the factory installs the test closure itself (nil otherwise).
 		Provision: f.runner.Provision,
-		Run:       factoryTestRunner(f.testTimeout, tw, tw),
+		// The loader path of the test is the build's: dependencies built earlier in
+		// this run are found by their hash.
+		Built: f.runner.Built, ResolveDep: f.runner.ResolveDep,
+		Run: factoryTestRunner(f.testTimeout, tw, tw),
 	}, tw, tw)
 	fmt.Fprintln(f.stdout, "::endgroup::")
 	f.recordTest(state, proj, ver, err)

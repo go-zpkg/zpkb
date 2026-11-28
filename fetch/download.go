@@ -36,7 +36,7 @@ func download(url string) (string, error) {
 	var got, want int64
 
 	for attempt := 0; attempt < downloadAttempts; attempt++ {
-		resp, err := httpGetRange(url, got)
+		resp, err := httpGetGuarded(url, got)
 		if err != nil {
 			// A host that fails to answer is not a broken recipe. Retry the
 			// transient shapes — a timeout, a reset — and give up at once on an
@@ -44,6 +44,12 @@ func download(url string) (string, error) {
 			if httpretry.Transient(err, 0) && attempt < downloadAttempts-1 {
 				sleepFn(httpretry.Backoff(attempt))
 				continue
+			}
+			if httpretry.Transient(err, 0) {
+				// Retries spent on a transport failure: later downloads from this
+				// host fail at once (or go to the GNU mirror) instead of each
+				// waiting out the same dial timeout.
+				httpretry.Hosts.Trip(hostOf(url), err)
 			}
 			f.Close()
 			osRemove(path)
