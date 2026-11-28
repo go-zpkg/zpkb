@@ -222,11 +222,14 @@ type Plan struct {
 	// tool the recipe invoked, at the versions actually used.
 	BuildEnv []moustache.Dep
 
-	deps        []string
-	toolDeps    []string
-	depToks     []moustache.Token
-	fromHost    []string
-	selfDropped bool
+	deps     []string
+	toolDeps []string
+	depToks  []moustache.Token
+	// linkPrefixes are the resolved prefixes a recipe may link against by
+	// {{deps.X.prefix}}; they reach the loader path (WrapOptions.LinkPrefixes).
+	linkPrefixes []string
+	fromHost     []string
+	selfDropped  bool
 }
 
 // Plan resolves the version and the closure and computes the identity, doing
@@ -271,6 +274,7 @@ func (r *Runner) Plan(recipe *pantry.Recipe, project, constraint string, tgt tar
 		}
 		p.depToks = dt
 		p.BuildEnv = resolved
+		p.linkPrefixes = LinkPrefixes(resolved)
 	}
 
 	// ⛔ DEPENDENCIES ARE IDENTIFIED BY THEIR RESOLVED PREFIX, AND THAT MAKES
@@ -559,9 +563,10 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 		UserScript: user, Deps: deps, ToolDeps: toolDeps, Target: tgt, Host: host,
 		Home: paths.Home, SrcRoot: paths.Build, ZpkgDir: config.ZpkgDir(), Install: paths.Install, Project: project,
 		ZpkxBin: r.ZpkxBin, BashPath: r.BashPath, ShimPath: libexecDir,
-		LibcZpkx:  r.LibcMode == "zpkx",
-		Glibc:     r.Glibc,
-		Bootstrap: r.Bootstrap,
+		LibcZpkx:     r.LibcMode == "zpkx",
+		Glibc:        r.Glibc,
+		Bootstrap:    r.Bootstrap,
+		LinkPrefixes: p.linkPrefixes,
 	}
 	if r.Provision != nil {
 		// ⛔ A SEED PASS PROVISIONS THE ENVIRONMENT HERE, BEFORE THE SCRIPT EXISTS.
