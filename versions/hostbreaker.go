@@ -26,9 +26,6 @@ var logw io.Writer = os.Stderr
 // resetHostBreaker closes every circuit (tests).
 func resetHostBreaker() { httpretry.Hosts.Reset() }
 
-// gnuMirrorBase is the mirror to ask for a GNU listing, "" when disabled.
-func gnuMirrorBase() string { return httpretry.GNUMirrorBase(osGetenv) }
-
 // gnuMirrorRequest rewrites a request for https://ftp.gnu.org/gnu/... onto the
 // mirror; ok is false for any other request or when the fallback is off.
 func gnuMirrorRequest(req *http.Request) (*http.Request, bool) {
