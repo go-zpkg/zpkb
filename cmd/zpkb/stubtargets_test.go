@@ -3,7 +3,9 @@ package main
 import (
 	"debug/elf"
 	"encoding/binary"
+	"errors"
 	"flag"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,6 +185,26 @@ func TestAuditStubTargetsWithoutUsrBin(t *testing.T) {
 func TestStubTargetOnAMissingFile(t *testing.T) {
 	if _, ok := stubTarget(filepath.Join(t.TempDir(), "nope")); ok {
 		t.Fatal("a missing file is not a stub")
+	}
+}
+
+// The error says why: a missing file is ErrNotExist, not a read on a nil file.
+func TestReadHeadReportsTheOpenError(t *testing.T) {
+	_, err := readHead(filepath.Join(t.TempDir(), "nope"))
+	if !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("err = %v, want ErrNotExist", err)
+	}
+}
+
+// A file with an exec line but without the stub's first line is not a stub,
+// whatever it execs.
+func TestStubTargetNeedsTheStubHead(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "notastub")
+	if err := os.WriteFile(p, []byte("#!/bin/sh\nexec \"/zpkg/x\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok := stubTarget(p); ok {
+		t.Fatalf("a foreign script was read as a stub, target %q", got)
 	}
 }
 
