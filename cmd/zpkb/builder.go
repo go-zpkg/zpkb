@@ -41,7 +41,7 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	overlay := fs.String("overlay", "", "pantry overlay consulted before the upstream pantry (default $ZPKG_RECIPES_OVERLAY)")
 	microvm := fs.Bool("microvm", false, "also write .weft-microvm/config.json so `weft microvm run` can boot the directory as-is")
 	container := fs.Bool("container", false, "also write /etc/ld.so.conf listing every staged library directory, so the tree runs as a CONTAINER root and not only under bk's build wrapper")
-	requireSonames := fs.Bool("require-sonames", false, "refuse (exit 1) when a staged ELF NEEDS a soname no staged artifact provides, instead of only reporting it: the seed's runtime closure must be complete BEFORE a build runs its tools")
+	requireSonames := fs.Bool("require-sonames", false, "refuse (exit 1) when a staged ELF NEEDS a soname no staged artifact provides, instead of only reporting it: the seed's runtime closure must be complete BEFORE a build runs its tools. ON by default with --seed-from (pass --require-sonames=false to only report)")
 	dryRun := fs.Bool("dry-run", false, "resolve the toolchain closure for --platform, print it, and stage nothing")
 	seedFrom := fs.String("seed-from", "", "install the toolchain from this registry as a SEED: its signatures are verified, each artifact is recorded in --seed-ledger, and it is a build environment only — never a dependency source, never published. The rootfs of a bootstrap pass")
 	seedLedger := fs.String("seed-ledger", "", "append each seed artifact installed to this ledger file (needs --seed-from)")
@@ -52,6 +52,14 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "builder: --seed-ledger records a seed, and no --seed-from was given")
 		return 2
 	}
+	// ⛔ A SEED IS WHERE AN UNSATISFIED soname IS FATAL. Seed pass 1g printed
+	// "libpcre2-8.so.0 <- gnu.org/grep/.../bin/grep" at log line 1107 and went
+	// on: every test environment runs the seed's grep, so about twenty tests
+	// exited 127 an hour later. The census was advisory because the flag was
+	// opt-in and the packages workflows never passed it. Seeding now implies it;
+	// an explicit --require-sonames=false still wins, so reporting stays one flag
+	// away for whoever wants only the census.
+	*requireSonames = requireSonamesFor(fs, *seedFrom != "", *requireSonames)
 	if *seedFrom == "" {
 		return runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
 	}
@@ -72,6 +80,15 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return code
+}
+
+// requireSonamesFor is the value --require-sonames takes once the command line
+// is parsed: what was given when the flag was given, else on exactly when the
+// rootfs is a seed.
+func requireSonamesFor(fs *flag.FlagSet, seeded, given bool) bool {
+	explicit := false
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "require-sonames" })
+	return given || (seeded && !explicit)
 }
 
 // runBuilderWith is runBuilder after its flags are read, so a seed pass can run
@@ -508,6 +525,14 @@ func stageBuilder(o stageOptions) error {
 		return fmt.Errorf("stub binaries: %w", err)
 	}
 	o.Log(fmt.Sprintf("builder: %d stubs in /usr/bin", n))
+	// Not opt-in: a stub whose target is absent, or whose loader is, is a tool
+	// that exits 127 in the middle of a build (seed pass 1g, gzip, log line
+	// 20866), and no caller wants to stage one.
+	stubReport, badStubs := auditStubTargets(o.Root)
+	o.Log(stubReport)
+	if badStubs > 0 {
+		return fmt.Errorf("stub targets: %d stub(s) in /usr/bin exec a file that cannot start (listed above); the closure installed a stub without the file, or without its loader", badStubs)
+	}
 
 	// A build writes: give it the directories every toolchain assumes exist.
 	// 1777 on the temp dirs, as everywhere else — a build that drops privileges
