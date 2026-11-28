@@ -32,8 +32,24 @@ import (
 // useful census into a gate nobody can land a change past. The build that
 // follows is the verdict.
 func auditStagedSonames(zpkgDir string) string {
+	report, _ := auditStagedSonamesCount(zpkgDir)
+	return report
+}
+
+// auditStagedSonamesCount is auditStagedSonames plus the NUMBER of sonames that
+// are needed and provided by nothing, which is what `builder --require-sonames`
+// turns into a refusal. The report stays advisory by default (see above); the
+// flag is the opt-in for a caller whose build cannot proceed past a tool that
+// does not start — a bootstrap seed, where exit 127 deep in a build is
+// attributed to whatever ran first.
+func auditStagedSonamesCount(zpkgDir string) (report string, missing int) {
 	provided, needed := scanSonames(zpkgDir)
-	return reportSonames("builder", provided, needed, zpkgDir)
+	for name := range needed {
+		if !provided[name] {
+			missing++
+		}
+	}
+	return reportSonames("builder", provided, needed, zpkgDir), missing
 }
 
 // scanSonames walks a tree and returns what it PROVIDES and what it NEEDS.

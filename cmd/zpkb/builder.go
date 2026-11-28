@@ -41,6 +41,7 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	overlay := fs.String("overlay", "", "pantry overlay consulted before the upstream pantry (default $ZPKG_RECIPES_OVERLAY)")
 	microvm := fs.Bool("microvm", false, "also write .weft-microvm/config.json so `weft microvm run` can boot the directory as-is")
 	container := fs.Bool("container", false, "also write /etc/ld.so.conf listing every staged library directory, so the tree runs as a CONTAINER root and not only under bk's build wrapper")
+	requireSonames := fs.Bool("require-sonames", false, "refuse (exit 1) when a staged ELF NEEDS a soname no staged artifact provides, instead of only reporting it: the seed's runtime closure must be complete BEFORE a build runs its tools")
 	dryRun := fs.Bool("dry-run", false, "resolve the toolchain closure for --platform, print it, and stage nothing")
 	seedFrom := fs.String("seed-from", "", "install the toolchain from this registry as a SEED: its signatures are verified, each artifact is recorded in --seed-ledger, and it is a build environment only — never a dependency source, never published. The rootfs of a bootstrap pass")
 	seedLedger := fs.String("seed-ledger", "", "append each seed artifact installed to this ledger file (needs --seed-from)")
@@ -52,7 +53,7 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *seedFrom == "" {
-		return runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, *microvm, *container, *dryRun, stdout, stderr)
+		return runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
 	}
 	if *dist != "" {
 		// --dist would replace the seed as the registry the toolchain is read
@@ -64,7 +65,7 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	defer artifact.SetSeedLedgerFile("")
 	code := 0
 	if err := artifact.WithSeedSource(*seedFrom, func() error {
-		code = runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, *microvm, *container, *dryRun, stdout, stderr)
+		code = runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
 		return nil
 	}); err != nil {
 		fmt.Fprintln(stderr, "builder: seed:", err)
@@ -75,7 +76,7 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 
 // runBuilderWith is runBuilder after its flags are read, so a seed pass can run
 // it inside artifact.WithSeedSource.
-func runBuilderWith(out, platform, toolchain, bkBin, zpkxBin, dist, overlay string, microvm, container, dryRun bool, stdout, stderr io.Writer) int {
+func runBuilderWith(out, platform, toolchain, bkBin, zpkxBin, dist, overlay string, microvm, container, dryRun, requireSonames bool, stdout, stderr io.Writer) int {
 	if out == "" && !dryRun {
 		fmt.Fprintln(stderr, "usage: zpkb builder --out <dir> [--platform linux/aarch64] [--toolchain file]")
 		return 2
@@ -118,9 +119,11 @@ func runBuilderWith(out, platform, toolchain, bkBin, zpkxBin, dist, overlay stri
 		ZpkxBin:   zpkxBin,
 		MicroVM:   microvm,
 		Container: container,
-		Overlay:   artifact.PantryOverlay,
-		Dist:      strings.Join(append([]string{artifact.DistBase}, artifact.DistExtra...), " "),
-		Log:       func(s string) { fmt.Fprintln(stdout, s) },
+
+		RequireSonames: requireSonames,
+		Overlay:        artifact.PantryOverlay,
+		Dist:           strings.Join(append([]string{artifact.DistBase}, artifact.DistExtra...), " "),
+		Log:            func(s string) { fmt.Fprintln(stdout, s) },
 	}); err != nil {
 		fmt.Fprintln(stderr, "builder:", err)
 		return 1
@@ -402,9 +405,11 @@ type stageOptions struct {
 	ZpkxBin   string
 	MicroVM   bool
 	Container bool
-	Overlay   string
-	Dist      string
-	Log       func(string)
+	// RequireSonames makes an unresolved DT_NEEDED a refusal, not a report.
+	RequireSonames bool
+	Overlay        string
+	Dist           string
+	Log            func(string)
 }
 
 // stageBuilder materialises the rootfs. Order matters: the closure has to be
@@ -545,7 +550,11 @@ func stageBuilder(o stageOptions) error {
 	}
 	// Before the container file and after everything is on disk: the census
 	// is about the tree as it will be ENTERED.
-	o.Log(auditStagedSonames(zpkgDir))
+	report, missing := auditStagedSonamesCount(zpkgDir)
+	o.Log(report)
+	if o.RequireSonames && missing > 0 {
+		return fmt.Errorf("--require-sonames: %d soname(s) are NEEDED and provided by no staged artifact (listed above); a tool that wants one exits 127 when a build first runs it — close the closure, or stage the missing library", missing)
+	}
 	if o.Container {
 		n, err := writeLdSoConf(o, zpkgDir)
 		if err != nil {
