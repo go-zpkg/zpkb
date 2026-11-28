@@ -3,6 +3,7 @@ package versions
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -229,5 +230,70 @@ func TestGNUMirrorScopeOffAndFailure(t *testing.T) {
 	}
 	if !strings.Contains(logbuf.String(), "did not answer either") {
 		t.Errorf("dead mirror not logged: %q", logbuf.String())
+	}
+}
+
+// The guards of the fallback, one request each: no mirror for a success, for a
+// failure that is not "did not answer", for a mirror that is ftp.gnu.org itself
+// or not a URL, and a mirror that answers with a non-200 keeps the original error.
+func TestGNUMirrorIsAskedOnlyWhenItCanHelp(t *testing.T) {
+	logbuf := breakerEnv(t)
+	hit := int32(0)
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hit, 1)
+		w.WriteHeader(http.StatusServiceUnavailable)
+	}))
+	defer mirror.Close()
+	setMirror := func(m string) {
+		osGetenv = func(k string) string {
+			if k == GNUMirrorEnv {
+				return m
+			}
+			return ""
+		}
+		resetHostBreaker()
+	}
+	req := func() *http.Request {
+		r, _ := http.NewRequest(http.MethodGet, "https://ftp.gnu.org/gnu/m4/", nil)
+		return r
+	}
+
+	// A success on ftp.gnu.org never touches the mirror.
+	setMirror(mirror.URL)
+	httpDo = func(*http.Request) (*http.Response, error) {
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	}
+	if resp, err := httpDoRetrying(req()); err != nil || resp.StatusCode != 200 || hit != 0 {
+		t.Errorf("success: err=%v hit=%d", err, hit)
+	}
+
+	// A non-transient failure (our own side) is not worth a mirror.
+	setMirror(mirror.URL)
+	httpDo = func(*http.Request) (*http.Response, error) { return nil, errors.New("x509: bad certificate") }
+	if _, err := httpDoRetrying(req()); err == nil || IsTransient(err) || hit != 0 {
+		t.Errorf("non-transient: err=%v hit=%d", err, hit)
+	}
+
+	// A mirror that is ftp.gnu.org itself, or not a URL, is no mirror.
+	for _, m := range []string{"https://ftp.gnu.org", "://bad", "no-scheme-no-host"} {
+		setMirror(m)
+		httpDo = func(*http.Request) (*http.Response, error) { return nil, &net.OpError{Op: "dial", Err: timeoutErr{}} }
+		if _, err := httpDoRetrying(req()); !IsTransient(err) || hit != 0 {
+			t.Errorf("mirror %q: err=%v hit=%d", m, err, hit)
+		}
+	}
+
+	// A mirror that answers 503 keeps the original failure, and says so.
+	setMirror(mirror.URL)
+	httpDo = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == gnuHost {
+			return nil, &net.OpError{Op: "dial", Err: timeoutErr{}}
+		}
+		return http.DefaultClient.Do(r)
+	}
+	logbuf.Reset()
+	_, err := httpDoRetrying(req())
+	if !IsTransient(err) || !strings.Contains(err.Error(), "ftp.gnu.org") || !strings.Contains(logbuf.String(), "503") {
+		t.Errorf("503 mirror: err=%v log=%q", err, logbuf.String())
 	}
 }

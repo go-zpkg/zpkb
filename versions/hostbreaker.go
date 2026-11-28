@@ -87,11 +87,8 @@ func gnuMirrorRequest(req *http.Request) (*http.Request, bool) {
 	if req.URL.Host != gnuHost || !strings.HasPrefix(req.URL.Path, "/gnu/") {
 		return nil, false
 	}
-	base := gnuMirrorBase()
-	if base == "" {
-		return nil, false
-	}
-	mu, err := url.Parse(base)
+	// An empty base (fallback off) parses to an empty Host and is refused below.
+	mu, err := url.Parse(gnuMirrorBase())
 	if err != nil || mu.Host == "" || mu.Host == gnuHost {
 		return nil, false
 	}
