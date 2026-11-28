@@ -211,6 +211,19 @@ wrong thing:
   tree whose tools every later build runs (pass 1g printed the grep line and
   went on, and about twenty tests exited 127 an hour later);
   `--require-sonames=false` keeps the report only.
+- **a seed carries the closure of what it ships.** With `--seed-from`, before
+  the stubs and the census, staging closes the gap itself so the refusal above
+  is a backstop and not a deadlock. For each `NEEDED` soname nothing provides,
+  and whose provider is known (`libpcre2-` → `pcre.org/v2`, `liblz4.so` →
+  `lz4.org`, `liblzma.so` → `tukaani.org/xz`, `libxml2.so` →
+  `gnome.org/libxml2`, `libicu` → `unicode.org`), it probes that project's
+  versions newest-first (at most 24, each unpacked alone into a scratch
+  directory under a scratch ledger, so a probe is never recorded in the seed)
+  and installs the first that holds the soname, with its closure. Three
+  rounds, since a carried library can need one. It also gives every staged
+  `<proj>/v<ver>-h<hash>` the legacy name `/pkgx/<proj>/v<ver>` (a relative
+  symlink), so the absolute loader and RPATH of previous-generation artifacts
+  resolve — gzip, tar and xmllint were stubs that could not start.
 - after the stubs are written it checks every `/usr/bin` stub's **target**,
   always: the file it execs must exist at the guest path, and an ELF's
   `PT_INTERP` must resolve inside the rootfs (symlinks followed as the guest

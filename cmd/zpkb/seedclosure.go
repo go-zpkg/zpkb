@@ -159,9 +159,9 @@ func aliasLegacyPaths(root, zpkgDir string) (int, error) {
 		if _, err := os.Lstat(link); err == nil {
 			return fs.SkipDir
 		}
-		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-			return err
-		}
+		// A directory that cannot be made makes the symlink below fail, and that
+		// error is the one returned: one refusal, not two for the same fault.
+		_ = os.MkdirAll(filepath.Dir(link), 0o755)
 		target, _ := filepath.Rel(filepath.Dir(link), p)
 		if err := os.Symlink(target, link); err != nil {
 			return err

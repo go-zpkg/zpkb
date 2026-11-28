@@ -14,15 +14,16 @@ import (
 // carryWorld is a registry in a map: which version of which project holds which
 // library file, and what that file itself needs.
 type carryWorld struct {
-	versions    map[string][]string            // project -> versions, oldest first
-	provides    map[string]string              // project@version -> library file name
-	needs       map[string][]string            // project@version -> DT_NEEDED of that file
-	badResolve  map[string]bool                // project@version -> resolve fails
-	failProbe   bool                           // installs into a probe dir fail
-	failReal    bool                           // installs into the real tree fail
-	ledgerCalls []string                       // every setSeedLedger path
-	installed   []string                       // project@version, real tree only
-	closureOf   map[string][]artifact.Resolved // project@version -> extra closure
+	versions     map[string][]string // project -> versions, oldest first
+	provides     map[string]string   // project@version -> library file name
+	needs        map[string][]string // project@version -> DT_NEEDED of that file
+	badResolve   map[string]bool     // project@version -> resolve fails
+	failProbe    bool                // installs into a probe dir fail
+	failReal     bool                // installs into the real tree fail
+	versionCalls int
+	ledgerCalls  []string                       // every setSeedLedger path
+	installed    []string                       // project@version, real tree only
+	closureOf    map[string][]artifact.Resolved // project@version -> extra closure
 }
 
 func newCarryWorld(t *testing.T) *carryWorld {
@@ -41,6 +42,7 @@ func newCarryWorld(t *testing.T) *carryWorld {
 	seedLedgerPath = "/real/ledger"
 	setSeedLedger = func(p string) { w.ledgerCalls = append(w.ledgerCalls, p) }
 	versionsFor = func(project, _, _ string) ([]artifact.Ver, bool, error) {
+		w.versionCalls++
 		vs, ok := w.versions[project]
 		if !ok {
 			return nil, false, errors.New("no such project " + project)
@@ -242,6 +244,10 @@ func TestCarryProbesAtMostTheCapAndSkipsNothingElse(t *testing.T) {
 	want := fmt.Sprintf("none of the %d newest version(s)", carryProbeCap)
 	if !strings.Contains(strings.Join(*logs, "\n"), want) || len(w.installed) != 0 {
 		t.Errorf("logs %q installed %v", *logs, w.installed)
+	}
+	// A round that carried nothing is the last one: the registry is asked once.
+	if w.versionCalls != 1 {
+		t.Errorf("the registry was asked %d times, want 1", w.versionCalls)
 	}
 }
 
