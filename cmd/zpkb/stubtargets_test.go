@@ -135,8 +135,8 @@ func TestAuditStubTargetsFollowsTheGuestsSymlinks(t *testing.T) {
 	}
 }
 
-// A dangling link and a loop are both an absent target, not a hang.
-func TestAuditStubTargetsDanglingAndLoopingLinks(t *testing.T) {
+// A dangling link is an absent target (a loop is TestResolveInRootEndsALoop).
+func TestAuditStubTargetsDanglingLink(t *testing.T) {
 	root := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(root, "zpkg"), 0o755); err != nil {
 		t.Fatal(err)
@@ -144,13 +144,9 @@ func TestAuditStubTargetsDanglingAndLoopingLinks(t *testing.T) {
 	if err := os.Symlink("/nowhere", filepath.Join(root, "zpkg/dangling")); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink("loop", filepath.Join(root, "zpkg/loop")); err != nil {
-		t.Fatal(err)
-	}
 	writeStub(t, root, "a", "/zpkg/dangling")
-	writeStub(t, root, "b", "/zpkg/loop")
-	if _, bad := auditStubTargets(root); bad != 2 {
-		t.Fatalf("bad = %d, want 2", bad)
+	if _, bad := auditStubTargets(root); bad != 1 {
+		t.Fatalf("bad = %d, want 1", bad)
 	}
 }
 
