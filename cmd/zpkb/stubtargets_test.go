@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-zpkg/artifact"
 )
@@ -150,6 +151,28 @@ func TestAuditStubTargetsDanglingAndLoopingLinks(t *testing.T) {
 	writeStub(t, root, "b", "/zpkg/loop")
 	if _, bad := auditStubTargets(root); bad != 2 {
 		t.Fatalf("bad = %d, want 2", bad)
+	}
+}
+
+// The hop bound is what ends a loop: without it the walk never returns, so the
+// walk runs under a deadline and the test fails instead of hanging.
+func TestResolveInRootEndsALoop(t *testing.T) {
+	root := t.TempDir()
+	if err := os.Symlink("loop", filepath.Join(root, "loop")); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan bool, 1)
+	go func() {
+		_, ok := resolveInRoot(root, "/loop")
+		done <- ok
+	}()
+	select {
+	case ok := <-done:
+		if ok {
+			t.Fatal("a symlink loop resolved")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("resolveInRoot did not end on a symlink loop")
 	}
 }
 
