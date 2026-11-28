@@ -70,7 +70,11 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	artifact.SetSeedLedgerFile(*seedLedger)
-	defer artifact.SetSeedLedgerFile("")
+	seedLedgerPath, carrySeed = *seedLedger, true
+	defer func() {
+		artifact.SetSeedLedgerFile("")
+		seedLedgerPath, carrySeed = "", false
+	}()
 	code := 0
 	if err := artifact.WithSeedSource(*seedFrom, func() error {
 		code = runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
@@ -138,6 +142,7 @@ func runBuilderWith(out, platform, toolchain, bkBin, zpkxBin, dist, overlay stri
 		Container: container,
 
 		RequireSonames: requireSonames,
+		Carry:          carrySeed,
 		Overlay:        artifact.PantryOverlay,
 		Dist:           strings.Join(append([]string{artifact.DistBase}, artifact.DistExtra...), " "),
 		Log:            func(s string) { fmt.Fprintln(stdout, s) },
@@ -424,7 +429,10 @@ type stageOptions struct {
 	Container bool
 	// RequireSonames makes an unresolved DT_NEEDED a refusal, not a report.
 	RequireSonames bool
-	Overlay        string
+	// Carry closes the soname gap from the registry and aliases the legacy
+	// /pkgx paths: a seed carries the closure of what it ships.
+	Carry   bool
+	Overlay string
 	Dist           string
 	Log            func(string)
 }
@@ -509,6 +517,15 @@ func stageBuilder(o stageOptions) error {
 		guestPath(shell, zpkgDir),
 	); err != nil {
 		return fmt.Errorf("pose loader + /bin/sh: %w", err)
+	}
+
+	if o.Carry {
+		carrySonames(o, zpkgDir)
+		na, err := aliasLegacyPaths(o.Root, zpkgDir)
+		if err != nil {
+			return fmt.Errorf("alias legacy /pkgx paths: %w", err)
+		}
+		o.Log(fmt.Sprintf("builder: %d legacy /pkgx path alias(es)", na))
 	}
 
 	// /usr, not /usr/local: bk builds under a sanitised PATH that lists
