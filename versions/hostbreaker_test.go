@@ -1,0 +1,233 @@
+package versions
+
+import (
+	"bytes"
+	"context"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/go-zpkg/zpkb/httpretry"
+)
+
+// breakerEnv isolates one test: no sleeping, closed circuits, a captured log,
+// and the real httpDo restored afterwards.
+func breakerEnv(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	oldSleep, oldDo, oldLog, oldEnv := sleepFn, httpDo, logw, osGetenv
+	sleepFn = func(time.Duration) {}
+	var buf bytes.Buffer
+	logw = &buf
+	resetHostBreaker()
+	t.Cleanup(func() {
+		sleepFn, httpDo, logw, osGetenv = oldSleep, oldDo, oldLog, oldEnv
+		resetHostBreaker()
+	})
+	return &buf
+}
+
+// deadAddr is a loopback address nothing listens on: every dial is refused.
+func deadAddr(t *testing.T) string {
+	t.Helper()
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := l.Addr().String()
+	l.Close()
+	return addr
+}
+
+// countingClient dials for real and counts every dial.
+func countingClient(dials *int32) *http.Client {
+	var d net.Dialer
+	return &http.Client{Transport: &http.Transport{
+		DisableKeepAlives: true,
+		DialContext: func(ctx context.Context, n, a string) (net.Conn, error) {
+			atomic.AddInt32(dials, 1)
+			return d.DialContext(ctx, n, a)
+		},
+	}}
+}
+
+// The first lookup spends its attempts; the second to the same host returns at
+// once, with no dial, naming the first failure.
+func TestBrokenHostFailsAtOnceAfterTheFirstLookup(t *testing.T) {
+	breakerEnv(t)
+	var dials int32
+	httpDo = countingClient(&dials).Do
+	url := "http://" + deadAddr(t) + "/gnu/m4/"
+
+	if _, err := httpGet(url); !IsTransient(err) {
+		t.Fatalf("first lookup err=%v, want transient", err)
+	}
+	if int(dials) != httpretry.ResolveAttempts {
+		t.Fatalf("first lookup dialled %d times, want %d", dials, httpretry.ResolveAttempts)
+	}
+	before := dials
+	start := time.Now()
+	for i := 0; i < 20; i++ {
+		_, err := httpGet(url)
+		var te *TransientError
+		if !IsTransient(err) || !asTransient(err, &te) || !te.Skipped {
+			t.Fatalf("lookup %d err=%v, want a skipped TransientError", i, err)
+		}
+		if !strings.Contains(err.Error(), "first failure") || !strings.Contains(err.Error(), "did not answer after 5 attempt(s)") {
+			t.Fatalf("error does not name the first failure: %v", err)
+		}
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Errorf("20 lookups to a broken host took %v, want at once", elapsed)
+	}
+	if dials != before {
+		t.Errorf("later lookups dialled %d more times, want 0", dials-before)
+	}
+}
+
+// A different host is not affected by the first host's circuit.
+func TestBreakerIsPerHost(t *testing.T) {
+	breakerEnv(t)
+	var dials int32
+	httpDo = countingClient(&dials).Do
+	_, _ = httpGet("http://" + deadAddr(t) + "/")
+	srv, calls := flakyServer(t, 0, 200)
+	if body, err := httpGet(srv.URL); err != nil || body != "ok" || *calls != 1 {
+		t.Fatalf("healthy host: body=%q err=%v calls=%d", body, err, *calls)
+	}
+}
+
+// An answer (404) never opens a circuit.
+func TestBreakerIgnoresAnswers(t *testing.T) {
+	breakerEnv(t)
+	srv, calls := flakyServer(t, 100, 404)
+	for i := 0; i < 3; i++ {
+		_, _ = httpGet(srv.URL)
+	}
+	if *calls != 3 {
+		t.Errorf("%d requests, want 3 (a 404 is an answer, not a broken host)", *calls)
+	}
+}
+
+func asTransient(err error, te **TransientError) bool {
+	for err != nil {
+		if t, ok := err.(*TransientError); ok {
+			*te = t
+			return true
+		}
+		u, ok := err.(interface{ Unwrap() error })
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
+	}
+	return false
+}
+
+// gnuFixture routes ftp.gnu.org to a timeout and everything else to the real
+// network (the mirror is a local httptest server).
+func gnuFixture(t *testing.T, mirrorURL string) *int32 {
+	t.Helper()
+	var gnuDials int32
+	httpDo = func(req *http.Request) (*http.Response, error) {
+		if req.URL.Host == gnuHost {
+			atomic.AddInt32(&gnuDials, 1)
+			return nil, &net.OpError{Op: "dial", Err: timeoutErr{}}
+		}
+		return http.DefaultClient.Do(req)
+	}
+	osGetenv = func(k string) string {
+		if k == GNUMirrorEnv {
+			return mirrorURL
+		}
+		return ""
+	}
+	return &gnuDials
+}
+
+// An unreachable ftp.gnu.org listing is read from the mirror, and says so.
+func TestGNUListingFallsBackToTheMirrorAndLogsIt(t *testing.T) {
+	logbuf := breakerEnv(t)
+	var path atomic.Value
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path.Store(r.URL.Path)
+		_, _ = w.Write([]byte("m4-1.4.19.tar.xz"))
+	}))
+	defer mirror.Close()
+	gnuFixture(t, mirror.URL)
+
+	body, err := httpGet("https://ftp.gnu.org/gnu/m4/")
+	if err != nil || body != "m4-1.4.19.tar.xz" {
+		t.Fatalf("body=%q err=%v", body, err)
+	}
+	if p, _ := path.Load().(string); p != "/gnu/m4/" {
+		t.Errorf("mirror asked for %q, want /gnu/m4/", p)
+	}
+	if l := logbuf.String(); !strings.Contains(l, "listing read from mirror") || !strings.Contains(l, "127.0.0.1") {
+		t.Errorf("fallback not logged: %q", l)
+	}
+}
+
+// With the circuit open, later GNU listings go straight to the mirror: no dial
+// to ftp.gnu.org at all.
+func TestGNUMirrorSkipsTheBrokenHostOnLaterLookups(t *testing.T) {
+	breakerEnv(t)
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer mirror.Close()
+	dials := gnuFixture(t, mirror.URL)
+
+	if _, err := httpGet("https://ftp.gnu.org/gnu/m4/"); err != nil {
+		t.Fatal(err)
+	}
+	first := atomic.LoadInt32(dials)
+	if int(first) != httpretry.ResolveAttempts {
+		t.Fatalf("first lookup dialled %d, want %d", first, httpretry.ResolveAttempts)
+	}
+	for _, p := range []string{"gmp", "sed", "tar"} {
+		if _, err := httpGet("https://ftp.gnu.org/gnu/" + p + "/"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := atomic.LoadInt32(dials); got != first {
+		t.Errorf("later lookups dialled ftp.gnu.org %d more times, want 0", got-first)
+	}
+}
+
+// Only /gnu/ listings of ftp.gnu.org fall back; the mirror can be switched off;
+// a failing mirror leaves the original error.
+func TestGNUMirrorScopeOffAndFailure(t *testing.T) {
+	logbuf := breakerEnv(t)
+	hit := int32(0)
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hit, 1)
+		_, _ = w.Write([]byte("ok"))
+	}))
+	defer mirror.Close()
+
+	gnuFixture(t, mirror.URL)
+	if _, err := httpGet("https://ftp.gnu.org/other/x/"); !IsTransient(err) {
+		t.Errorf("non-/gnu/ path: err=%v, want the original failure", err)
+	}
+	resetHostBreaker()
+	gnuFixture(t, "off")
+	if _, err := httpGet("https://ftp.gnu.org/gnu/m4/"); !IsTransient(err) {
+		t.Errorf("mirror off: err=%v, want the original failure", err)
+	}
+	if hit != 0 {
+		t.Errorf("mirror was asked %d times, want 0", hit)
+	}
+	resetHostBreaker()
+	gnuFixture(t, "http://"+deadAddr(t))
+	_, err := httpGet("https://ftp.gnu.org/gnu/m4/")
+	if !IsTransient(err) || !strings.Contains(err.Error(), "ftp.gnu.org") {
+		t.Errorf("dead mirror: err=%v, want the ftp.gnu.org failure", err)
+	}
+	if !strings.Contains(logbuf.String(), "did not answer either") {
+		t.Errorf("dead mirror not logged: %q", logbuf.String())
+	}
+}

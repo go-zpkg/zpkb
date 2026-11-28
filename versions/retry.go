@@ -21,9 +21,13 @@ type TransientError struct {
 	Host     string // host that failed to answer
 	Attempts int    // requests made
 	Err      error  // the last failure
+	Skipped  bool   // not asked: the host's circuit was open, Err is the FIRST failure
 }
 
 func (e *TransientError) Error() string {
+	if e.Skipped {
+		return fmt.Sprintf("%s skipped, it did not answer earlier in this run (first failure: %v)", e.Host, e.Err)
+	}
 	return fmt.Sprintf("%s did not answer after %d attempt(s): %v", e.Host, e.Attempts, e.Err)
 }
 
@@ -53,6 +57,27 @@ func IsTransient(err error) bool {
 // *TransientError; callers turn a spent 5xx/429 response into one with
 // transientStatus.
 func httpDoRetrying(req *http.Request) (*http.Response, error) {
+	resp, err := httpDoRetryingHost(req)
+	return withGNUMirror(req, resp, err)
+}
+
+// httpDoRetryingHost is httpDoRetrying behind the per-host circuit breaker: a
+// host that already spent its retries on a transport failure answers at once
+// with that failure (Skipped), without a dial.
+func httpDoRetryingHost(req *http.Request) (*http.Response, error) {
+	host := req.URL.Host
+	if first := breaker.open(host); first != nil {
+		return nil, &TransientError{Host: host, Skipped: true, Err: first}
+	}
+	resp, err := httpDoRetryingAttempts(req)
+	var te *TransientError
+	if errors.As(err, &te) {
+		breaker.trip(host, te)
+	}
+	return resp, err
+}
+
+func httpDoRetryingAttempts(req *http.Request) (*http.Response, error) {
 	var slept time.Duration
 	for attempt := 0; ; attempt++ {
 		resp, err := httpDo(req)

@@ -1652,6 +1652,24 @@ zero-padding slack. It cannot grow `.dynstr`, so the build links binaries with a
 long `-Wl,-rpath` placeholder that the final `$ORIGIN`-relative value fits inside —
 the same budget model `patchelf --set-rpath` sidesteps by rewriting the file.
 
+## One unreachable host must not cost a whole run
+
+Version lookups retry a host that does not answer (5 attempts, about 30 s of
+waiting). Seed pass 1e spent 70 minutes that way on `ftp.gnu.org`, which timed
+out from the runner's network while `ftpmirror.gnu.org` answered. Two defences,
+both in `versions`:
+
+- **Per-host circuit breaker.** Once a host has spent its retries on a transport
+  failure (timeout, refused, reset), every later lookup to it in the same
+  process fails at once with `<host> skipped, it did not answer earlier in this
+  run (first failure: …)`. It is kept in memory only; the next run asks again. An
+  HTTP answer (404, 403) never opens it.
+- **GNU mirror for listings.** A failed `https://ftp.gnu.org/gnu/…` listing is
+  read from `https://ftpmirror.gnu.org` instead, and one line on stderr says so.
+  Set `ZPKB_GNU_MIRROR` to another base URL, or to `off`. Only the version
+  listing moves: source archives stay digest-pinned in the recipe, so a mirror
+  cannot change what is built.
+
 ## Where it is proven to work
 
 A build tool whose whole premise is *Target ≠ Host* has to be right about
