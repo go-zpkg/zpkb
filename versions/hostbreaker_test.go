@@ -260,7 +260,10 @@ func TestGNUMirrorIsAskedOnlyWhenItCanHelp(t *testing.T) {
 
 	// A success on ftp.gnu.org never touches the mirror.
 	setMirror(mirror.URL)
-	httpDo = func(*http.Request) (*http.Response, error) {
+	httpDo = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != gnuHost {
+			atomic.AddInt32(&hit, 1)
+		}
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	}
 	if resp, err := httpDoRetrying(req()); err != nil || resp.StatusCode != 200 || hit != 0 {
@@ -269,7 +272,12 @@ func TestGNUMirrorIsAskedOnlyWhenItCanHelp(t *testing.T) {
 
 	// A non-transient failure (our own side) is not worth a mirror.
 	setMirror(mirror.URL)
-	httpDo = func(*http.Request) (*http.Response, error) { return nil, errors.New("x509: bad certificate") }
+	httpDo = func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != gnuHost {
+			atomic.AddInt32(&hit, 1)
+		}
+		return nil, errors.New("x509: bad certificate")
+	}
 	if _, err := httpDoRetrying(req()); err == nil || IsTransient(err) || hit != 0 {
 		t.Errorf("non-transient: err=%v hit=%d", err, hit)
 	}
