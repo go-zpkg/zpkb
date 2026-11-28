@@ -90,6 +90,32 @@ type WrapOptions struct {
 	// PrefixMap is the OLD=NEW of -ffile-prefix-map, from PrefixMapFor. Empty
 	// means no map (tests of other things); the runner always sets it.
 	PrefixMap string
+	// LinkPrefixes are the resolved install prefixes of the dependencies a recipe
+	// can link against by {{deps.X.prefix}} (`-L<prefix>/lib`). Their lib and
+	// lib64 directories are appended to LD_LIBRARY_PATH after the environments
+	// are evaluated, so a program the build itself compiles and RUNS (autoconf's
+	// "libs available at link-time are not available runtime" probe, perl's
+	// Configure `./try`) finds them. A dependency built earlier in the SAME run is
+	// not in the zpkx closure, so nothing else put it there.
+	LinkPrefixes []string
+}
+
+// loaderPathLine is the shell line appending the lib and lib64 directories of
+// prefixes to LD_LIBRARY_PATH, or "" when there are none. Appended, not
+// prepended: the closure's own order is what it was, this only adds what it
+// lacks.
+func loaderPathLine(prefixes []string) string {
+	var dirs []string
+	for _, p := range prefixes {
+		if p == "" {
+			continue
+		}
+		dirs = append(dirs, p+"/lib", p+"/lib64")
+	}
+	if len(dirs) == 0 {
+		return ""
+	}
+	return "export LD_LIBRARY_PATH=\"${LD_LIBRARY_PATH:+$LD_LIBRARY_PATH:}" + strings.Join(dirs, ":") + "\"\n"
 }
 
 // ArtifactBuildDir is what the cache root is rewritten to in compiled output.
@@ -155,6 +181,7 @@ func Wrap(o WrapOptions) string {
 		writeDepEval(&b, zpkxBin, o.toolPlus(), "tool", 1)
 		writeDepEval(&b, zpkxBin, o.depPlus(), "dependency", 1)
 	}
+	b.WriteString(loaderPathLine(o.LinkPrefixes))
 	if o.ShimPath != "" {
 		fmt.Fprintf(&b, "export PATH=\"%s:$PATH\"\n", o.ShimPath)
 	}
@@ -269,11 +296,27 @@ func (o WrapOptions) ToolSpecs() []string { return specsOf(o.toolPlus()) }
 // DepSpecs: see ToolSpecs.
 func (o WrapOptions) DepSpecs() []string { return specsOf(o.depPlus()) }
 
-// specsOf turns a rendered `"+a" "+b"` list back into specs.
+// specsOf turns a rendered `"+a" "+b"` list back into specs. Each spec is one
+// QUOTED word, so a spec holding a space ("python.org >=3") stays ONE element:
+// splitting on whitespace made the constraint its own argv word, which zpkx
+// rejects as a project name (`zpkx: >=9: ... contains '>'`).
 func specsOf(plus string) []string {
 	var out []string
-	for _, f := range strings.Fields(plus) {
-		out = append(out, strings.TrimPrefix(strings.Trim(f, `"`), "+"))
+	for rest := strings.TrimSpace(plus); rest != ""; rest = strings.TrimSpace(rest) {
+		var word string
+		if strings.HasPrefix(rest, `"`) {
+			end := strings.Index(rest[1:], `"`)
+			if end < 0 {
+				word, rest = rest[1:], ""
+			} else {
+				word, rest = rest[1:1+end], rest[2+end:]
+			}
+		} else if i := strings.IndexAny(rest, " \t\n"); i < 0 {
+			word, rest = rest, ""
+		} else {
+			word, rest = rest[:i], rest[i:]
+		}
+		out = append(out, strings.TrimPrefix(word, "+"))
 	}
 	return out
 }

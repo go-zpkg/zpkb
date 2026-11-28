@@ -371,6 +371,23 @@ func DepTokensBuilt(runtime, buildDeps map[string]any, tgt target.Target, zpkgDi
 	return moustache.Deps(deps), deps, nil
 }
 
+// LinkPrefixes are the install prefixes of the resolved dependencies, for the
+// build's loader path (buildscript.WrapOptions.LinkPrefixes). A recipe links
+// against them by {{deps.X.prefix}} and then RUNS what it linked, so they must
+// be loadable; whether they sit in the zpkx closure is not the recipe's concern.
+// The libc is left out: its libraries are only usable with its own loader, and
+// putting them on the host loader's path is the mismatch zpkx guards against.
+func LinkPrefixes(resolved []moustache.Dep) []string {
+	var out []string
+	for _, d := range resolved {
+		if d.Path == "" || d.Project == artifact.GlibcProject {
+			continue
+		}
+		out = append(out, d.Path)
+	}
+	return out
+}
+
 // depPrefix is the install prefix of one dependency: the build this run made if
 // there is one, else the single installed build, else — nothing installed — the
 // composed path. Several installed and none named is an error.
