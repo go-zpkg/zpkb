@@ -74,13 +74,10 @@ func auditStubTargets(root string) (report string, bad int) {
 // stubTarget returns the path a stub execs, or false when the file is not a
 // stub this program's dependency wrote.
 func stubTarget(file string) (string, bool) {
-	f, err := os.Open(file)
-	if err != nil {
-		return "", false
-	}
-	defer f.Close()
-	b, err := io.ReadAll(io.LimitReader(f, maxStubBytes))
-	if err != nil || !strings.HasPrefix(string(b), stubScriptHead) {
+	// A file that cannot be opened or read yields no bytes, and no bytes do not
+	// carry the stub's first line: one test below holds both failures.
+	b, _ := readHead(file)
+	if !strings.HasPrefix(string(b), stubScriptHead) {
 		return "", false
 	}
 	for _, line := range strings.Split(string(b), "\n") {
@@ -89,6 +86,17 @@ func stubTarget(file string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// readHead returns at most maxStubBytes of file, and nothing when it cannot be
+// opened.
+func readHead(file string) ([]byte, error) {
+	f, err := os.Open(file)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(io.LimitReader(f, maxStubBytes))
 }
 
 // unDQ reads a double-quoted sh string up to its closing quote, undoing the
