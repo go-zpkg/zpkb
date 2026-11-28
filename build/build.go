@@ -34,7 +34,7 @@ var (
 	// name, and the recipe acquires a dependency on a project called "s390x".
 	osArchDepRE = regexp.MustCompile(`^(` + alternation(platforms) + `)/(` + alternation(arches) + `)$`)
 
-	// versionScopeRE matches a dependency-map key that scopes its sub-map to the
+	// A version scope is a dependency-map key that scopes its sub-map to the
 	// PACKAGE'S OWN version, rather than naming a project or a platform:
 	//
 	//	build:
@@ -64,7 +64,8 @@ var (
 	// ⚠ ONE CONSEQUENCE, STATED BECAUSE IT WILL SURPRISE SOMEBODY: a bare
 	// `5.40` IS a legal depKey, so it reads as a PROJECT. A version scope must
 	// carry an operator — write `=5.40`, not `5.40`. The schema says the same.
-	versionScopeRE = regexp.MustCompile(`[<>=^~*]`)
+	//
+	// (The pattern itself is artifact.IsVersionScopeKey now: one definition.)
 )
 
 // versionScope reports whether a dependency-map key scopes by the package's own
@@ -81,17 +82,34 @@ var (
 // An empty pkgVersion means the caller does not know which version is being
 // asked about: see reduceDepMap's own comment for why that unions.
 func versionScope(k, pkgVersion string) (isScope, satisfied bool) {
-	if !versionScopeRE.MatchString(k) {
+	if !artifact.IsVersionScopeKey(k) {
 		return false, false
 	}
+	return true, artifact.ScopeApplies(k, candidateVersions(pkgVersion))
+}
+
+// candidateVersions is the version a scope is read against: none when unknown
+// (empty or unparseable), which unions.
+func candidateVersions(pkgVersion string) []artifact.Ver {
 	if pkgVersion == "" {
-		return true, true
+		return nil
 	}
-	v := artifact.ParseVer(pkgVersion)
-	if v.Raw == "" {
-		return true, true
+	if v := artifact.ParseVer(pkgVersion); v.Raw != "" {
+		return []artifact.Ver{v}
 	}
-	return true, v.Satisfies(k)
+	return nil
+}
+
+// depKeyMatcher is zpkb's platform grammar (an OS, an architecture, or os/arch)
+// for the walk it shares with go-zpkg/artifact.
+func depKeyMatcher(tgt target.Target) artifact.DepKeyMatcher {
+	return func(k string) (bool, bool) {
+		os, arch, ok := platformKey(k)
+		if !ok {
+			return false, false
+		}
+		return true, (os == "" || os == tgt.Platform) && (arch == "" || arch == tgt.Arch)
+	}
 }
 
 func setOf(names []string) map[string]bool {
@@ -132,7 +150,7 @@ func ReduceDeps(deps map[string]any, tgt target.Target) map[string]string {
 }
 
 // ReduceDepsAt is ReduceDeps for a KNOWN package version, so a version-scoped
-// sub-map (see versionScopeRE) is kept only when that version satisfies it.
+// sub-map (see artifact.IsVersionScopeKey) is kept only when that version satisfies it.
 //
 // ⛔⛔ THE TWO EXIST BECAUSE THE CALLERS ASK DIFFERENT QUESTIONS, and giving
 // them one answer would be wrong for one of them. A build knows exactly which
@@ -157,9 +175,10 @@ func ReduceDepsAt(deps map[string]any, tgt target.Target, pkgVersion string) map
 // pkgVersion is the version of the package WHOSE RECIPE THIS IS — not of any
 // dependency. Empty means "unknown", which unions the version scopes; see
 // ReduceDepsAt.
+//
 // ⛔⛔ THREE PASSES, IN THIS ORDER, AND THE ORDER IS THE WHOLE CORRECTNESS
 // ARGUMENT — a single pass over `deps` is what the first version of this did
-// and it was NON-DETERMINISTIC.
+// and it was NON-DETERMINISTIC. They now live in artifact.ReduceDepKeys.
 //
 // A recipe may name one project twice, once plainly and once under a key:
 //
@@ -185,44 +204,15 @@ func ReduceDepsAt(deps map[string]any, tgt target.Target, pkgVersion string) map
 // direction to fail in, and this is the same reasoning go-zpkg/zpkb#224 used
 // for the union of a recipe's two halves.
 func reduceDepMap(deps map[string]any, tgt target.Target, pkgVersion string) map[string]string {
+	// ⛔ THE WALK IS artifact.ReduceDepKeys, NOT A COPY OF IT. This function and
+	// artifact's own reduceDeps were two implementations of the same reduction
+	// and they diverged (a random third pass, a platform block nested in a scope
+	// copied through unreduced): the closure walk and the build then read one
+	// recipe two ways. Only the platform grammar and the rendering of a
+	// constraint are zpkb's.
 	flat := map[string]string{}
-	mergeSub := func(v any) {
-		if sub, ok := v.(map[string]any); ok {
-			for sk, sv := range sub {
-				flat[sk] = valStr(sv)
-			}
-		}
-	}
-
-	// Pass 1: plain project keys.
-	for k, v := range deps {
-		if _, _, isKey := platformKey(k); isKey {
-			continue
-		}
-		if isScope, _ := versionScope(k, pkgVersion); isScope {
-			continue
-		}
+	for k, v := range artifact.ReduceDepKeys(deps, depKeyMatcher(tgt), candidateVersions(pkgVersion)) {
 		flat[k] = valStr(v)
-	}
-	// Pass 2: platform keys that match the target.
-	for k, v := range deps {
-		os, arch, isKey := platformKey(k)
-		if !isKey {
-			continue
-		}
-		if os != "" && os != tgt.Platform {
-			continue
-		}
-		if arch != "" && arch != tgt.Arch {
-			continue
-		}
-		mergeSub(v)
-	}
-	// Pass 3: version scopes the package version satisfies.
-	for k, v := range deps {
-		if isScope, satisfied := versionScope(k, pkgVersion); isScope && satisfied {
-			mergeSub(v)
-		}
 	}
 	return flat
 }
