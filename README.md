@@ -207,6 +207,17 @@ wrong thing:
   without `libpcre2-8.so.0`, libpsl on `libicuuc.so.71`, pass 1f's exit 127 on
   the ca-certs, openssl, zstd and libxml2 tests — fails at staging, not hours
   into a build. Off by default: a tree may carry an ELF for another purpose.
+  **With `--seed-from` it is on by default**, because a seed is exactly the
+  tree whose tools every later build runs (pass 1g printed the grep line and
+  went on, and about twenty tests exited 127 an hour later);
+  `--require-sonames=false` keeps the report only.
+- after the stubs are written it checks every `/usr/bin` stub's **target**,
+  always: the file it execs must exist at the guest path, and an ELF's
+  `PT_INTERP` must resolve inside the rootfs (symlinks followed as the guest
+  would). A missing loader prints as `required file not found`, the same words
+  as a missing file — pass 1g's `/usr/bin/gzip` died that way inside gettext's
+  configure. A stub that cannot start is a refusal at staging, naming the stub,
+  the target and which of the two is absent.
 - it says when a prefix is **already** on disk and will not be re-installed.
   `artifact.InstallFor` treats the existence of `<project>/v<ver>-h<hash>` as
   "already present", so a tree left half-written by a run that died — and
