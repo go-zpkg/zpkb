@@ -302,21 +302,11 @@ func (o WrapOptions) DepSpecs() []string { return specsOf(o.depPlus()) }
 // rejects as a project name (`zpkx: >=9: ... contains '>'`).
 func specsOf(plus string) []string {
 	var out []string
-	for rest := strings.TrimSpace(plus); rest != ""; rest = strings.TrimSpace(rest) {
-		var word string
-		if strings.HasPrefix(rest, `"`) {
-			end := strings.Index(rest[1:], `"`)
-			if end < 0 {
-				word, rest = rest[1:], ""
-			} else {
-				word, rest = rest[1:1+end], rest[2+end:]
-			}
-		} else if i := strings.IndexAny(rest, " \t\n"); i < 0 {
-			word, rest = rest, ""
-		} else {
-			word, rest = rest[:i], rest[i:]
+	// Split on the quote: the odd-numbered parts are the words between a pair.
+	for i, w := range strings.Split(plus, `"`) {
+		if i%2 == 1 {
+			out = append(out, strings.TrimPrefix(w, "+"))
 		}
-		out = append(out, strings.TrimPrefix(word, "+"))
 	}
 	return out
 }
