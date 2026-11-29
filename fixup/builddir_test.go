@@ -66,6 +66,29 @@ func TestFixStagingDataRewritesTextUnderShareAndBinariesAtFixedWidth(t *testing.
 	}
 }
 
+func TestEachFileNamingSkipsNonRegularFiles(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "p", "v1")
+	bd := root + "+builddir"
+	if err := os.MkdirAll(filepath.Join(root, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(root, "bin", "real")
+	if err := os.WriteFile(real, []byte(bd), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(root, "bin", "link")); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	var seen []string
+	err := eachFileNaming(root, bd, func(p string, _ []byte) error {
+		seen = append(seen, filepath.Base(p))
+		return nil
+	})
+	if err != nil || len(seen) != 1 || seen[0] != "real" {
+		t.Fatalf("seen = %v, err = %v; want only the regular file", seen, err)
+	}
+}
+
 func TestFixStagingDataLeavesMachOToItsOwnPass(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "p", "v1")
 	bd := root + "+builddir"
