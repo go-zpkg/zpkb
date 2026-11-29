@@ -211,8 +211,9 @@ func TestReadAcceptedGivenUpRefusesWhatItCannotTrust(t *testing.T) {
 	if err != nil || got["a -> b"] != "because" {
 		t.Errorf("got %v, %v", got, err)
 	}
-	if _, err := readAcceptedGivenUp(filepath.Join(t.TempDir(), "absent")); err == nil {
-		t.Error("a missing file must be an error")
+	// Named as what it is: a file that cannot be read, not an empty one.
+	if _, err := readAcceptedGivenUp(filepath.Join(t.TempDir(), "absent")); err == nil || strings.Contains(err.Error(), "empty") {
+		t.Errorf("a missing file must be an error that does not call it empty: %v", err)
 	}
 }
 
@@ -221,5 +222,16 @@ func TestAcceptGivenUpNeedsCheckOrder(t *testing.T) {
 	code := runClosure([]string{"--accept-given-up", "x", "curl.org"}, &out, &errb)
 	if code != 2 || !strings.Contains(errb.String(), "--check-order") {
 		t.Fatalf("code = %d: %s", code, errb.String())
+	}
+}
+
+// An accept file that cannot be read is an error (exit 2), never "nothing is
+// accepted", which would read as a verdict about the order.
+func TestAcceptGivenUpOnAnUnreadableFile(t *testing.T) {
+	pan := cyclePantry(t)
+	order := writeOrder(t, "lib.org", "gcc.org", "certs.org", "curl.org")
+	code, out, errb := runOrderAccepting(t, pan, order, filepath.Join(t.TempDir(), "absent"), "curl.org", "gcc.org")
+	if code != 2 || out != "" {
+		t.Fatalf("code = %d, stdout %q: %s", code, out, errb)
 	}
 }
