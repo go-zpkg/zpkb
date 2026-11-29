@@ -115,3 +115,79 @@ func TestExpandOriginKeepsOnlyAbsoluteEntries(t *testing.T) {
 		t.Errorf("got %v want %v", got, want)
 	}
 }
+
+// A tree that cannot be walked is an empty census, not a crash.
+func TestCensusLoaderOnAMissingTree(t *testing.T) {
+	_, o := seedTree(t, nil)
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("a missing rootfs crashed the census: %v", r)
+		}
+	}()
+	c := censusLoader(o, filepath.Join(t.TempDir(), "nowhere"))
+	if len(c.needed) != 0 || len(c.unresolved) != 0 {
+		t.Errorf("got %+v", c)
+	}
+}
+
+// A symlink to a binary is not a second binary: it is one asker, not two.
+func TestCensusLoaderCountsASymlinkedBinaryOnce(t *testing.T) {
+	zpkgDir, o := seedTree(t, nil)
+	grep := filepath.Join(zpkgDir, "gnu.org/grep/v3.12.0-hgrep/bin/grep")
+	if err := os.Symlink(grep, filepath.Join(filepath.Dir(grep), "egrep")); err != nil {
+		t.Fatal(err)
+	}
+	c := censusLoader(o, zpkgDir)
+	if got := len(c.unresolved["libpcre2-8.so.0"]); got != 1 {
+		t.Errorf("%d askers, want 1: %v", got, c.unresolved["libpcre2-8.so.0"])
+	}
+}
+
+// The all-clear and the refusal read differently, and the all-clear counts.
+func TestLoaderCensusReport(t *testing.T) {
+	zpkgDir, o := seedTree(t, map[string][]artifact.Resolved{
+		"gnu.org/grep": {{Project: "pcre.org/v2", Version: artifact.ParseVer("10.47")}},
+	})
+	clean := censusLoader(o, zpkgDir).report("builder", zpkgDir)
+	if !strings.Contains(clean, "resolves on the loader path") || !strings.Contains(clean, "(2 distinct)") || strings.Contains(clean, "<-") {
+		t.Errorf("all-clear: %s", clean)
+	}
+	seed, o2 := seedTree(t, nil)
+	bad := censusLoader(o2, seed).report("builder", seed)
+	if strings.Contains(bad, "resolves on the loader path") || !strings.Contains(bad, "1 soname(s)") {
+		t.Errorf("refusal: %s", bad)
+	}
+}
+
+// The carry stops as soon as a round makes no link: with nothing to link, the
+// census runs once per package, not once per round.
+func TestLinkOffPathStopsWhenNothingMoves(t *testing.T) {
+	zpkgDir, o := seedTree(t, map[string][]artifact.Resolved{
+		"gnu.org/grep": {{Project: "pcre.org/v2", Version: artifact.ParseVer("10.47")}},
+	})
+	calls := 0
+	inner := depClosureOf
+	depClosureOf = func(p, v, os, a string) ([]artifact.Resolved, error) { calls++; return inner(p, v, os, a) }
+	if n := linkOffPath(o, zpkgDir); n != 0 {
+		t.Fatalf("made %d links in a clean tree", n)
+	}
+	if calls != len(stagedPackages(zpkgDir)) {
+		t.Errorf("%d census calls, want one pass (%d packages)", calls, len(stagedPackages(zpkgDir)))
+	}
+}
+
+// A file that is not an ELF is not an asker and not a crash.
+func TestCensusLoaderSkipsWhatIsNotAnELF(t *testing.T) {
+	zpkgDir, o := seedTree(t, nil)
+	if err := os.WriteFile(filepath.Join(zpkgDir, "gnu.org/grep/v3.12.0-hgrep/README"), []byte("not an ELF"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("a non-ELF file crashed the census: %v", r)
+		}
+	}()
+	if c := censusLoader(o, zpkgDir); len(c.needed) != 2 {
+		t.Errorf("needed %v, want the 2 sonames of the ELFs", c.needed)
+	}
+}

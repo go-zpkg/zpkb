@@ -193,10 +193,7 @@ func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, ski
 				return nil
 			}
 			defer f.Close()
-			libs, err := f.DynString(elf.DT_NEEDED)
-			if err != nil || len(libs) == 0 {
-				return nil
-			}
+			libs, _ := f.DynString(elf.DT_NEEDED) // unreadable or none: nothing to resolve
 			rpath, _ := f.DynString(elf.DT_RPATH)
 			runpath, _ := f.DynString(elf.DT_RUNPATH)
 			var dirs []string
@@ -272,15 +269,9 @@ func (c loaderCensus) report(who, trim string) string {
 // links made.
 func linkOffPath(o stageOptions, zpkgDir string) int {
 	base := loaderBase(zpkgDir)
-	if len(base) == 0 {
-		return 0
-	}
 	made := 0
 	for round := 0; round < carryRounds; round++ {
 		c := censusLoader(o, zpkgDir)
-		if len(c.unresolved) == 0 {
-			return made
-		}
 		providers := map[string][]string{}
 		_ = filepath.WalkDir(zpkgDir, func(p string, d fs.DirEntry, err error) error {
 			if err == nil && !d.IsDir() {
