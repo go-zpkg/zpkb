@@ -603,6 +603,12 @@ func TestNeedsCompilerAsksTheParserNotTheText(t *testing.T) {
 		{"named in a comment", "# build it with gcc first\ngawk --version", false},
 		{"named in a string", `echo "compiled with cc"`, false},
 		{"no compiler at all", "gawk --version | grep 5", false},
+		{"quoted $CC as the command", `"$CC" conftest.c -o conftest`, true},
+		{"${CC:-cc} with a default", `${CC:-cc} t.c`, true},
+		{"$CXX as an argument", `make CXX="$CXX"`, true},
+		{"CCACHE is not CC", `echo "$CCACHE_DIR"`, false},
+		{"CC in a comment", "# uses $CC\ngawk --version", false},
+		{"a script that does not parse names nothing", `if "$CC" then (`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := needsCompiler(tc.script); got != tc.want {
