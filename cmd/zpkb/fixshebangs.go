@@ -42,8 +42,15 @@ var (
 func fixShebangs(args []string, stderr io.Writer) int {
 	for _, path := range args {
 		fi, err := fsStat(path)
-		if err != nil || !fi.Mode().IsRegular() {
-			continue // skip missing paths and non-regular files
+		if err != nil {
+			// A path that cannot be read is a recipe that never fixed the
+			// script it named (a prefix path before the stage was renamed went
+			// unnoticed for perl, help2man, po4a): never a silent skip.
+			fmt.Fprintf(stderr, "fix-shebangs.ts: %s: %v\n", path, err)
+			return 1
+		}
+		if !fi.Mode().IsRegular() {
+			continue // directories and the like carry no shebang
 		}
 		data, err := fsReadFile(path)
 		if err != nil {

@@ -31,7 +31,6 @@ func TestFixShebangs(t *testing.T) {
 	noShebang := write("notes.txt", "just some text\nno shebang\n", 0o644)
 	shortFile := write("short", "#", 0o644) // < 2 bytes of shebang magic
 	oneLine := write("oneliner", "#!/some/abs/bin/perl", 0o755)
-	missing := filepath.Join(work, "does-not-exist")
 	dir := filepath.Join(work, "adir")
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
@@ -39,7 +38,7 @@ func TestFixShebangs(t *testing.T) {
 
 	var stderr bytes.Buffer
 	if code := fixShebangs([]string{
-		script, envScript, shScript, binary, noShebang, shortFile, oneLine, missing, dir,
+		script, envScript, shScript, binary, noShebang, shortFile, oneLine, dir,
 	}, &stderr); code != 0 {
 		t.Fatalf("fixShebangs code=%d stderr=%q", code, stderr.String())
 	}
@@ -60,12 +59,60 @@ func TestFixShebangs(t *testing.T) {
 	assert(noShebang, "just some text\nno shebang\n")
 	assert(shortFile, "#")
 	assert(oneLine, "#!/usr/bin/env perl\n")
-	if _, err := os.Stat(missing); !os.IsNotExist(err) {
-		t.Errorf("missing path should still not exist: %v", err)
-	}
 	// the rewritten script keeps its executable bit
 	if fi, _ := os.Stat(script); fi.Mode().Perm()&0o111 == 0 {
 		t.Errorf("rewritten script lost +x: %v", fi.Mode())
+	}
+}
+
+// A path that does not exist is an error, never a silent skip: perl, help2man
+// and po4a shipped with unfixed shebangs because `{{prefix}}/bin/x` was absent
+// when the step ran. The paths before it are still fixed.
+func TestFixShebangsMissingPathIsAnError(t *testing.T) {
+	work := t.TempDir()
+	good := filepath.Join(work, "good")
+	if err := os.WriteFile(good, []byte("#!/opt/x/bin/perl\nbody\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	missing := filepath.Join(work, "does-not-exist")
+	var stderr bytes.Buffer
+	// the real stat, wrapped so a mutant that ignores its error still gets a
+	// FileInfo and fails an assertion rather than a nil dereference
+	defer func() { fsStat = os.Stat }()
+	fsStat = func(p string) (os.FileInfo, error) {
+		fi, err := os.Stat(p)
+		if err != nil {
+			fi, _ = os.Stat(good)
+		}
+		return fi, err
+	}
+	if code := fixShebangs([]string{good, missing}, &stderr); code == 0 {
+		t.Error("a missing path exited 0")
+	}
+	if !strings.Contains(stderr.String(), missing) {
+		t.Errorf("stderr does not name the missing path: %q", stderr.String())
+	}
+}
+
+// The refusal rests on the stat error alone, not on what the stat returned
+// beside it: a stat that fails stops the path from being rewritten.
+func TestFixShebangsStatErrorLeavesTheFileAlone(t *testing.T) {
+	defer func() { fsStat = os.Stat }()
+	p := filepath.Join(t.TempDir(), "s")
+	if err := os.WriteFile(p, []byte("#!/opt/x/bin/perl\nbody\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fi, err := os.Stat(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsStat = func(string) (os.FileInfo, error) { return fi, errBoomFix }
+	var stderr bytes.Buffer
+	if code := fixShebangs([]string{p}, &stderr); code == 0 {
+		t.Error("a failed stat exited 0")
+	}
+	if b, _ := os.ReadFile(p); string(b) != "#!/opt/x/bin/perl\nbody\n" {
+		t.Errorf("the file was rewritten after a failed stat: %q", b)
 	}
 }
 

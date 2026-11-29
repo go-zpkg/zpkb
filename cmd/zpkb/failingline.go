@@ -28,23 +28,40 @@ import (
 // back to $LINENO and $BASH_COMMAND.
 func failingLineHandler() interp.RunnerOption {
 	var (
-		mu   sync.Mutex
-		line uint
-		text string
+		mu       sync.Mutex
+		line     uint
+		text     string
+		reported bool // the command in text has already been named
+		inTrap   bool // between the first pseudo command and `end`: remember nothing
 	)
 	return interp.CallHandler(func(ctx context.Context, args []string) ([]string, error) {
 		// The interpreter calls the handler only for a command that has a name.
 		mu.Lock()
 		defer mu.Unlock()
 		if args[0] == "__zpkb_where" && len(args) == 2 {
+			inTrap = true
 			switch args[1] {
+			case "fresh":
+				v := "0"
+				if !reported {
+					v = "1"
+				}
+				reported = true
+				return []string{"printf", "%s", v}, nil
 			case "line":
 				return []string{"printf", "%s", strconv.FormatUint(uint64(line), 10)}, nil
 			case "cmd":
 				return []string{"printf", "%s", text}, nil
+			case "end":
+				inTrap = false
+				return []string{"true"}, nil
 			}
 		}
+		if inTrap {
+			return args, nil
+		}
 		if pos := interp.HandlerCtx(ctx).Pos; pos.IsValid() {
+			reported = false
 			line = pos.Line()
 			text = strings.Join(args, " ")
 		}
