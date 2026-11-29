@@ -224,6 +224,19 @@ wrong thing:
   `<proj>/v<ver>-h<hash>` the legacy name `/pkgx/<proj>/v<ver>` (a relative
   symlink), so the absolute loader and RPATH of previous-generation artifacts
   resolve — gzip, tar and xmllint were stubs that could not start.
+- **the census asks the loader, not the tree.** "Contains" is not "reachable":
+  pass 1h printed "every NEEDED soname is provided (53 distinct)" with
+  `libpcre2-8.so.0` staged in a carried `pcre.org/v2` prefix, and then the seed
+  `grep` (no RUNPATH) died with "cannot open shared object file" and about 25
+  tests exited 127. The census now resolves each `NEEDED` the way `ld.so` does
+  for that binary: its `DT_RPATH` (only without a `DT_RUNPATH`), the directory
+  holding `libc.so.6`, the `lib` directories of its own package and of that
+  package's declared runtime dependencies, then its `DT_RUNPATH`; `$ORIGIN` is
+  expanded and a link counts by its name. What is staged but off that path is
+  **linked** (relative symlink, never replacing a name) into the `libc.so.6`
+  directory, the one directory every process of a seed searches, in the build
+  and the test environment alike, with no binary patched and no environment
+  edited. What nothing provides stays a refusal.
 - after the stubs are written it checks every `/usr/bin` stub's **target**,
   always: the file it execs must exist at the guest path, and an ELF's
   `PT_INTERP` must resolve inside the rootfs (symlinks followed as the guest
