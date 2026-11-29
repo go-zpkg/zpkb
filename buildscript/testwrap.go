@@ -234,10 +234,24 @@ func WrapTest(o TestWrapOptions) string {
 	b.WriteString("\n")
 	fmt.Fprintf(&b, "mkdir -p %q\n", o.Sandbox)
 	fmt.Fprintf(&b, "cd %q\n\n", o.Sandbox)
+	b.WriteString(failingLineTrap + "\n\n")
 	b.WriteString(strings.TrimRight(o.UserScript, "\n"))
 	b.WriteString("\n")
 	return b.String()
 }
+
+// failingLineTrap names the command that ended a test, and its status.
+//
+// Seed pass 1i had five test failures (findutils, gawk, gettext, sed, go.dev)
+// whose log said only `FAIL gnu.org/findutils 4.11.0: exit status 1`: a test
+// block is a dozen assertions and nothing said which one. `set -x` is refused
+// above because its trace goes to stderr and contaminates `$(cmd 2>&1)`
+// captures. An ERR trap has no such cost: it runs only when a command at the
+// top level of the script has already failed under `set -e` (so never inside
+// `if`, `||`, `!` or a command substitution, where bash does not fire it),
+// and by then the run is over. The line is relative to the generated script,
+// which stays on disk beside the sandbox; the command text is what to read.
+const failingLineTrap = `trap '__zpkb_st=$?; echo "zpkb test: line $LINENO exited $__zpkb_st: $BASH_COMMAND" >&2' ERR`
 
 // testPlus renders the `+spec` list: the package under test FIRST, then its
 // test dependencies.
