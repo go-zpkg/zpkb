@@ -626,10 +626,9 @@ var compilerVars = map[string]bool{"CC": true, "CXX": true}
 // $CC was empty and the line died `"": executable file not found in $PATH`,
 // exit 127 (log :161136, :1936, :36032).
 func readsCompilerVar(script string) bool {
-	f, err := syntax.NewParser().Parse(strings.NewReader(script), "")
-	if err != nil {
-		return false
-	}
+	// A script that does not parse yields a nil file, which Walk visits as
+	// nothing: there is no error branch to hold, and none is wanted.
+	f, _ := syntax.NewParser().Parse(strings.NewReader(script), "")
 	found := false
 	syntax.Walk(f, func(n syntax.Node) bool {
 		if p, ok := n.(*syntax.ParamExp); ok && p.Param != nil && compilerVars[p.Param.Value] {

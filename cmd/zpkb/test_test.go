@@ -608,6 +608,7 @@ func TestNeedsCompilerAsksTheParserNotTheText(t *testing.T) {
 		{"$CXX as an argument", `make CXX="$CXX"`, true},
 		{"CCACHE is not CC", `echo "$CCACHE_DIR"`, false},
 		{"CC in a comment", "# uses $CC\ngawk --version", false},
+		{"a script that does not parse names nothing", `if "$CC" then (`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := needsCompiler(tc.script); got != tc.want {
