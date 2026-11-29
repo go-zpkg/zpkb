@@ -1910,8 +1910,8 @@ func TestFactoryDropsAPublishedBuildTree(t *testing.T) {
 		t.Fatalf("removed = %v, want the build tree and its staged install", removed)
 	}
 	p := config.Compute("acme.org/tool", "1.2.3", hash, tgt)
-	if removed[0] != p.Build || removed[1] != p.BuildInstall {
-		t.Errorf("removed = %v, want [%s %s]", removed, p.Build, p.BuildInstall)
+	if removed[0] != p.Build || removed[1] != p.StageRoot {
+		t.Errorf("removed = %v, want [%s %s]", removed, p.Build, p.StageRoot)
 	}
 	// The INSTALL prefix is not swept: that is the artifact's own content, and
 	// the Runner already owns its lifetime.

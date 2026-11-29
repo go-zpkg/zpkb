@@ -251,7 +251,13 @@ func WrapTest(o TestWrapOptions) string {
 // `if`, `||`, `!` or a command substitution, where bash does not fire it),
 // and by then the run is over. The line is relative to the generated script,
 // which stays on disk beside the sandbox; the command text is what to read.
-const failingLineTrap = `trap '__zpkb_st=$?; echo "zpkb test: line $LINENO exited $__zpkb_st: $BASH_COMMAND" >&2' ERR`
+//
+// ⛔ `$LINENO` AND `$BASH_COMMAND` ARE ONLY THE FALLBACK. The factory runs the
+// script under mvdan.cc/sh, where the trap string is its own one-line file
+// (`line 1`) and BASH_COMMAND does not exist (`unbound variable` under set -u);
+// there `__zpkb_where` is answered by cmd/zpkb.failingLineHandler. Real bash
+// has no such command and the `||` falls through to its own two variables.
+const failingLineTrap = `trap '__zpkb_st=$?; echo "zpkb test: line $(__zpkb_where line 2>/dev/null || echo $LINENO) exited $__zpkb_st: $(__zpkb_where cmd 2>/dev/null || echo "${BASH_COMMAND-}")" >&2' ERR`
 
 // testPlus renders the `+spec` list: the package under test FIRST, then its
 // test dependencies.

@@ -1140,7 +1140,7 @@ func (f *factory) dropBuildTree(proj, ver, hash string) {
 		return
 	}
 	p := config.Compute(proj, ver, hash, f.tgt)
-	for _, d := range []string{p.Build, p.BuildInstall} {
+	for _, d := range []string{p.Build, p.StageRoot} {
 		if err := factoryRemoveAll(d); err != nil {
 			fmt.Fprintf(f.stderr, "factory: could not remove %s: %v\n", d, err)
 		}

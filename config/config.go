@@ -45,14 +45,21 @@ type Paths struct {
 	// Root is the directory every other build directory lives under (our build
 	// tree under the data home, or the pantry checkout). It is what -ffile-prefix-map maps to
 	// /build, so no builder path leaks into an artifact (go-zpkg/bk#387).
-	Root         string
-	Home         string // a fresh HOME for the build (== bkroot for the default layout)
-	Src          string // extracted sources
-	Build        string // where the build runs
-	Test         string // where tests stage and run
-	TarballDir   string // where downloaded source tarballs are cached
-	Install      string // final install prefix: $ZPKG_DIR/<project>/v<version>
-	BuildInstall string // staging prefix the build writes to: <Install>+builddir
+	Root       string
+	Home       string // a fresh HOME for the build (== bkroot for the default layout)
+	Src        string // extracted sources
+	Build      string // where the build runs
+	Test       string // where tests stage and run
+	TarballDir string // where downloaded source tarballs are cached
+	Install    string // final install prefix: $ZPKG_DIR/<project>/v<version>
+	// StageRoot is the DESTDIR of the build (GNU Coding Standards §7.2.4):
+	// `make install` writes <StageRoot>/<Install>/…, while every path COMPILED
+	// IN is the final Install, so bash's, openssl's and ncurses' own defaults
+	// are right by construction (go-zpkg/zpkb#575).
+	StageRoot string // <Install>+builddir
+	// BuildInstall is where the finished prefix sits inside StageRoot, and what
+	// is renamed onto Install: <StageRoot><Install>.
+	BuildInstall string
 }
 
 // ZpkgDir returns the store prefix ($ZPKG_DIR, else ~/.zpkg).
@@ -132,7 +139,8 @@ func Compute(project, version, hash string, tgt target.Target) Paths {
 	install := filepath.Join(ZpkgDir(), filepath.FromSlash(project), "v"+version+"-h"+hash)
 	p := Paths{
 		Install:      install,
-		BuildInstall: install + "+builddir",
+		StageRoot:    install + "+builddir",
+		BuildInstall: install + "+builddir" + install,
 	}
 
 	if checkout := recipeCheckout(); checkout != "" {

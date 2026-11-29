@@ -3,6 +3,8 @@ package build
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -363,11 +365,15 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	// immediately before replacing it. This one was redundant as well as
 	// destructive — and dropping it means a FAILED rebuild no longer destroys
 	// a working install, which is worth having on its own.
-	for _, d := range []string{paths.Build, paths.BuildInstall} {
+	for _, d := range []string{paths.Build, paths.StageRoot} {
 		if err := osRemoveAll(d); err != nil {
 			return res, err
 		}
 	}
+	// Whether the final prefix is already there decides what a recipe that
+	// ignores DESTDIR (writes straight to {{prefix}}) may leave behind.
+	_, statErr := osStat(paths.Install)
+	installPreexisted := statErr == nil
 	if err := osMkdirAll(paths.Build, 0o755); err != nil {
 		return res, err
 	}
@@ -512,7 +518,13 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	// deps + tokens + script. The RESOLUTION happened before the prefix was
 	// chosen — see the identity block above — so only the token assembly is
 	// here, where `paths` exists.
-	toks := moustache.Prefix(paths.BuildInstall)
+	// ⛔ {{prefix}} IS THE FINAL PREFIX (go-zpkg/zpkb#575). It used to be
+	// <Install>+builddir and was renamed afterwards, so every path configure
+	// compiled in (bash's, openssl's OPENSSLDIR, ncurses' terminfo dirs) named a
+	// directory that no longer existed. Staging is DESTDIR's job now (GNU Coding
+	// Standards §7.2.4): the install step writes under paths.StageRoot, and the
+	// atomic swap below keeps the rootfs-safety of go-zpkg/zpkb#292.
+	toks := moustache.Prefix(paths.Install)
 	toks = append(toks, moustache.Version(version, "version")...)
 	toks = append(toks, moustache.Token{From: "version.tag", To: tag})
 	toks = append(toks, moustache.Host(tgt.Arch, tgt.Triple, tgt.Platform, r.concurrency())...)
@@ -561,7 +573,7 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	wo := buildscript.WrapOptions{
 		PrefixMap:  prefixMap,
 		UserScript: user, Deps: deps, ToolDeps: toolDeps, Target: tgt, Host: host,
-		Home: paths.Home, SrcRoot: paths.Build, ZpkgDir: config.ZpkgDir(), Install: paths.Install, Project: project,
+		Home: paths.Home, SrcRoot: paths.Build, ZpkgDir: config.ZpkgDir(), Install: paths.Install, Destdir: paths.StageRoot, Project: project,
 		ZpkxBin: r.ZpkxBin, BashPath: r.BashPath, ShimPath: libexecDir,
 		LibcZpkx:     r.LibcMode == "zpkx",
 		Glibc:        r.Glibc,
@@ -626,27 +638,22 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	//
 	// Rename is atomic within a filesystem, so the swap either happens or
 	// does not; the old tree goes back if the new one cannot land.
-	stale := paths.Install + ".replacing"
-	_ = osRemoveAll(stale) // a previous crash could have left one
-	haveOld := false
-	if _, err := osStat(paths.Install); err == nil {
-		if err := osRename(paths.Install, stale); err != nil {
-			return res, fmt.Errorf("stage install: move the old prefix aside: %w", err)
+	if _, err := osStat(paths.BuildInstall); err != nil {
+		// DESTDIR-blind recipe (go build -o {{prefix}}/bin, pip --prefix, a
+		// hand-written cp): everything is already at the final prefix.
+		if _, ierr := osStat(paths.Install); ierr != nil {
+			return res, fmt.Errorf("stage install: the build installed nothing under %s or %s", paths.BuildInstall, paths.Install)
 		}
-		haveOld = true
-	}
-	if err := osRename(paths.BuildInstall, paths.Install); err != nil {
-		if haveOld {
-			// Put it back. A build that failed to install must not also have
-			// removed what was working.
-			_ = osRename(stale, paths.Install)
+		_ = osRemoveAll(paths.StageRoot)
+	} else if !installPreexisted && dirExists(paths.Install) {
+		// A DESTDIR-aware install plus a few direct writes (mkdir -p
+		// {{prefix}}/share before make install): fold the staged tree in.
+		if err := mergeTree(paths.BuildInstall, paths.Install); err != nil {
+			return res, fmt.Errorf("stage install: %w", err)
 		}
-		return res, fmt.Errorf("stage install: %w", err)
-	}
-	if haveOld {
-		if err := osRemoveAll(stale); err != nil {
-			return res, fmt.Errorf("stage install: drop the replaced prefix: %w", err)
-		}
+		_ = osRemoveAll(paths.StageRoot)
+	} else if err := swapIntoPlace(paths); err != nil {
+		return res, err
 	}
 	rootfs, err := RootfsSubdir(recipe)
 	if err != nil {
@@ -679,6 +686,59 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 		res.ArtifactPath = p
 	}
 	return res, nil
+}
+
+// swapIntoPlace renames the staged prefix onto the final one, moving a previous
+// install aside first and putting it back if the new one cannot land. The
+// staging directory is dropped afterwards (best effort: the factory sweeps it).
+func swapIntoPlace(paths config.Paths) error {
+	stale := paths.Install + ".replacing"
+	_ = osRemoveAll(stale) // a previous crash could have left one
+	haveOld := false
+	if _, err := osStat(paths.Install); err == nil {
+		if err := osRename(paths.Install, stale); err != nil {
+			return fmt.Errorf("stage install: move the old prefix aside: %w", err)
+		}
+		haveOld = true
+	}
+	if err := osRename(paths.BuildInstall, paths.Install); err != nil {
+		if haveOld {
+			// Put it back. A build that failed to install must not also have
+			// removed what was working.
+			_ = osRename(stale, paths.Install)
+		}
+		return fmt.Errorf("stage install: %w", err)
+	}
+	if haveOld {
+		if err := osRemoveAll(stale); err != nil {
+			return fmt.Errorf("stage install: drop the replaced prefix: %w", err)
+		}
+	}
+	_ = osRemoveAll(paths.StageRoot)
+	return nil
+}
+
+func dirExists(p string) bool {
+	fi, err := os.Stat(p)
+	return err == nil && fi.IsDir()
+}
+
+// mergeTree copies src into the existing directory dst, keeping modes and
+// symlinks; a staged file replaces a directly written one of the same name.
+func mergeTree(src, dst string) error {
+	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, _ := filepath.Rel(src, p)
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		// A rename moves a symlink as a symlink, and a file with its mode.
+		_ = os.Remove(target)
+		return os.Rename(p, target)
+	})
 }
 
 func (r *Runner) concurrency() int {
