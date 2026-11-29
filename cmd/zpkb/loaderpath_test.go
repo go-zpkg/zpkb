@@ -121,12 +121,35 @@ func TestCensusLoaderOnAMissingTree(t *testing.T) {
 	_, o := seedTree(t, nil)
 	defer func() {
 		if r := recover(); r != nil {
-			t.Fatalf("a missing rootfs crashed the census: %v", r)
+			t.Fatalf("ASSERT a missing rootfs crashed the census (%T)", r)
 		}
 	}()
 	c := censusLoader(o, filepath.Join(t.TempDir(), "nowhere"))
 	if len(c.needed) != 0 || len(c.unresolved) != 0 {
 		t.Errorf("got %+v", c)
+	}
+}
+
+// stagedPackages on a tree that cannot be read lists nothing, and finds the
+// package directories (and only them) of one that can.
+func TestStagedPackagesGuards(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("ASSERT stagedPackages crashed on a missing tree (%T)", r)
+		}
+	}()
+	if got := stagedPackages(filepath.Join(t.TempDir(), "nowhere")); len(got) != 0 {
+		t.Errorf("missing tree: %v", got)
+	}
+	zpkgDir, _ := seedTree(t, nil)
+	got := stagedPackages(zpkgDir)
+	if len(got) != 3 {
+		t.Fatalf("want 3 packages, got %v", got)
+	}
+	for _, p := range got {
+		if p.proj == "" || p.ver == "" || !strings.Contains(p.path, "-h") {
+			t.Errorf("bad entry %+v", p)
+		}
 	}
 }
 
@@ -184,7 +207,7 @@ func TestCensusLoaderSkipsWhatIsNotAnELF(t *testing.T) {
 	}
 	defer func() {
 		if r := recover(); r != nil {
-			t.Fatalf("a non-ELF file crashed the census: %v", r)
+			t.Fatalf("ASSERT a non-ELF file crashed the census (%T)", r)
 		}
 	}()
 	if c := censusLoader(o, zpkgDir); len(c.needed) != 2 {
