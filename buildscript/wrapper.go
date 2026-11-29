@@ -35,7 +35,11 @@ type WrapOptions struct {
 	SrcRoot  string        // the build directory (also SRCROOT / cd target)
 	ZpkgDir  string        // $ZPKG_DIR — the rpath root and CMAKE_PREFIX_PATH
 	Install  string        // the final install prefix ($ZPKG_DIR/project/vX.Y.Z)
-	Project  string        // the project being built, so we never preset a tool IT provides
+	// Destdir is exported as DESTDIR (GNU Coding Standards §7.2.4) so that
+	// `make install`, `cmake --install` and `meson install` stage under it
+	// while {{prefix}} stays the FINAL prefix. Empty exports nothing.
+	Destdir string
+	Project string // the project being built, so we never preset a tool IT provides
 	// ShimPath is the dir prepended to PATH for the build shims (optional).
 	//
 	// ⛔ IT WAS `BrewkitPath`, AND THIS IS A BREAKING CHANGE ON PURPOSE. The
@@ -240,6 +244,9 @@ func Wrap(o WrapOptions) string {
 	// test dependencies, which the eval above already names in full.
 	b.WriteString("env -u GH_TOKEN -u GITHUB_TOKEN\n\n")
 
+	if o.Destdir != "" {
+		fmt.Fprintf(&b, "export DESTDIR=%q\n", o.Destdir)
+	}
 	b.WriteString("set -x\n")
 	fmt.Fprintf(&b, "cd %q\n\n", o.SrcRoot)
 	b.WriteString(strings.TrimRight(o.UserScript, "\n"))

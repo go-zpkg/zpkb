@@ -1428,7 +1428,7 @@ func TestAFailedStageLeavesTheWorkingInstallInPlace(t *testing.T) {
 	// rollback too — which made the test fail for its own reason and would
 	// have read as the code being wrong.
 	osRename = func(from, to string) error {
-		if from == install+"+builddir" {
+		if from == install+"+builddir"+install {
 			return errors.New("no space left on device")
 		}
 		return oldRename(from, to)

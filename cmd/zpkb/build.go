@@ -111,6 +111,7 @@ func runBashLimited(limit time.Duration, out, errOut io.Writer) func(string, []s
 		r, err := newInterp(
 			interp.Env(expand.ListEnviron(env...)),
 			interp.StdIO(os.Stdin, oom, oomErr),
+			failingLineHandler(),
 		)
 		if err != nil {
 			return err

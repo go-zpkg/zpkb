@@ -55,7 +55,10 @@ func TestComputeDefaultLayout(t *testing.T) {
 	if p.Install != filepath.FromSlash("/opt/pkgx/acme.org/tool/v1.2.3-habcdefghijklmnop") {
 		t.Errorf("Install = %q", p.Install)
 	}
-	if p.BuildInstall != p.Install+"+builddir" {
+	if p.StageRoot != p.Install+"+builddir" {
+		t.Errorf("StageRoot = %q", p.StageRoot)
+	}
+	if p.BuildInstall != p.StageRoot+p.Install {
 		t.Errorf("BuildInstall = %q", p.BuildInstall)
 	}
 	// keyed on the TARGET platform+arch

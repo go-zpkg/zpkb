@@ -86,6 +86,7 @@ func wrapModes() []WrapOptions {
 		Home:      "/build/home",
 		ZpkgDir:   "/zpkg",
 		Install:   "/zpkg/acme.org/v1.0.0",
+		Destdir:   "/zpkg/acme.org/v1.0.0+builddir",
 		Project:   "acme.org",
 		ShimPath:  "/libexec",
 		ZpkxBin:   "/bin/zpkx",
