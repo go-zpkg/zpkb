@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,10 +15,13 @@ import (
 // declared closure of every package is what deps says.
 func seedTree(t *testing.T, deps map[string][]artifact.Resolved) (zpkgDir string, o stageOptions) {
 	t.Helper()
-	prev := depClosureOf
-	t.Cleanup(func() { depClosureOf = prev })
-	depClosureOf = func(proj, ver, osn, arch string) ([]artifact.Resolved, error) {
-		return deps[proj], nil
+	prev := resolveClosureFor
+	t.Cleanup(func() { resolveClosureFor = prev })
+	resolveClosureFor = func(roots map[string]string, osn, arch string) ([]artifact.Resolved, error) {
+		for proj := range roots {
+			return deps[proj], nil
+		}
+		return nil, nil
 	}
 	root := t.TempDir()
 	zpkgDir = filepath.Join(root, "zpkg")
@@ -109,7 +113,7 @@ func TestLinkOffPathLeavesWhatNothingProvides(t *testing.T) {
 // Relative entries depend on the cwd and are not counted; absolute ones are read
 // inside the rootfs.
 func TestExpandOriginKeepsOnlyAbsoluteEntries(t *testing.T) {
-	got := expandOrigin([]string{"$ORIGIN/../lib:rel/dir:/opt/x"}, "/r/zpkg/p/v1-h/bin/t", "/r")
+	got := expandOrigin([]string{"$ORIGIN/../lib:rel/dir::/opt/x:"}, "/r/zpkg/p/v1-h/bin/t", "/r")
 	want := []string{"/r/zpkg/p/v1-h/lib", "/r/opt/x"}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("got %v want %v", got, want)
@@ -189,8 +193,11 @@ func TestLinkOffPathStopsWhenNothingMoves(t *testing.T) {
 		"gnu.org/grep": {{Project: "pcre.org/v2", Version: artifact.ParseVer("10.47")}},
 	})
 	calls := 0
-	inner := depClosureOf
-	depClosureOf = func(p, v, os, a string) ([]artifact.Resolved, error) { calls++; return inner(p, v, os, a) }
+	inner := resolveClosureFor
+	resolveClosureFor = func(r map[string]string, os, a string) ([]artifact.Resolved, error) {
+		calls++
+		return inner(r, os, a)
+	}
 	if n := linkOffPath(o, zpkgDir); n != 0 {
 		t.Fatalf("made %d links in a clean tree", n)
 	}
@@ -212,5 +219,74 @@ func TestCensusLoaderSkipsWhatIsNotAnELF(t *testing.T) {
 	}()
 	if c := censusLoader(o, zpkgDir); len(c.needed) != 2 {
 		t.Errorf("needed %v, want the 2 sonames of the ELFs", c.needed)
+	}
+}
+
+// When the declared dependencies cannot be read, say so, and count every staged
+// library directory rather than report the whole tree unresolved.
+func TestCensusLoaderWhenTheClosureIsUnreadable(t *testing.T) {
+	zpkgDir, o := seedTree(t, nil)
+	resolveClosureFor = func(map[string]string, string, string) ([]artifact.Resolved, error) {
+		return nil, errNoRegistry
+	}
+	var logged []string
+	o.Log = func(s string) { logged = append(logged, s) }
+	if c := censusLoader(o, zpkgDir); len(c.unresolved) != 0 {
+		t.Errorf("every staged directory is counted: %+v", c.unresolved)
+	}
+	if len(logged) == 0 || !strings.Contains(logged[0], "declared dependencies unreadable") {
+		t.Errorf("the degraded census must say so: %v", logged)
+	}
+}
+
+var errNoRegistry = errors.New("no registry")
+
+// A soname with many askers names three and counts the rest.
+func TestLoaderCensusReportTruncatesAskers(t *testing.T) {
+	c := loaderCensus{needed: map[string][]string{}, unresolved: map[string][]string{
+		"libx.so.1": {"/r/e", "/r/d", "/r/c", "/r/b", "/r/a"},
+	}}
+	got := c.report("builder", "/r")
+	if !strings.Contains(got, "libx.so.1 <- a b c (+2 more)") {
+		t.Errorf("got %s", got)
+	}
+}
+
+// Two staged copies of one library: the last by path is linked, and the log says so.
+func TestLinkOffPathNamesTheCopiesItChoseFrom(t *testing.T) {
+	zpkgDir, o := seedTree(t, nil)
+	writeELFNeeded(t, filepath.Join(zpkgDir, "pcre.org/v2/v10.48-hpcre2/lib/libpcre2-8.so.0"), "libc.so.6")
+	var logged []string
+	o.Log = func(s string) { logged = append(logged, s) }
+	if n := linkOffPath(o, zpkgDir); n != 1 {
+		t.Fatalf("made %d links, want 1", n)
+	}
+	target, err := os.Readlink(filepath.Join(zpkgDir, "gnu.org/glibc/v2.44.0-hglibc/lib/glibc-2.44/libpcre2-8.so.0"))
+	if err != nil || !strings.Contains(target, "v10.48-hpcre2") {
+		t.Errorf("target %q (%v), want the last by path", target, err)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "2 staged copies") {
+		t.Errorf("log: %v", logged)
+	}
+}
+
+// A link that cannot be made is logged and not counted.
+func TestLinkOffPathLogsALinkItCannotMake(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only directory")
+	}
+	zpkgDir, o := seedTree(t, nil)
+	libc := filepath.Join(zpkgDir, "gnu.org/glibc/v2.44.0-hglibc/lib/glibc-2.44")
+	if err := os.Chmod(libc, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(libc, 0o755) })
+	var logged []string
+	o.Log = func(s string) { logged = append(logged, s) }
+	if n := linkOffPath(o, zpkgDir); n != 0 {
+		t.Errorf("made %d links into a read-only directory", n)
+	}
+	if len(logged) == 0 || !strings.Contains(logged[0], "loader path: link ") {
+		t.Errorf("log: %v", logged)
 	}
 }

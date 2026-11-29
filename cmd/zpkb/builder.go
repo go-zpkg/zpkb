@@ -528,9 +528,7 @@ func stageBuilder(o stageOptions) error {
 		o.Log(fmt.Sprintf("builder: %d legacy /pkgx path alias(es)", na))
 		// After the aliases, which are part of what a RUNPATH can name, and before
 		// the census, which asks the loader's question.
-		if nl := linkOffPath(o, zpkgDir); nl > 0 {
-			o.Log(fmt.Sprintf("builder: %d staged librar(ies) linked onto the loader path", nl))
-		}
+		o.Log(fmt.Sprintf("builder: %d staged librar(ies) linked onto the loader path", linkOffPath(o, zpkgDir)))
 	}
 
 	// /usr, not /usr/local: bk builds under a sanitised PATH that lists

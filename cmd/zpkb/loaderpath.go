@@ -39,9 +39,10 @@ import (
 //
 // The last one is where a carried library is made reachable (linkOffPath).
 
-// depClosureOf is the declared runtime closure of one staged package. A seam: a
-// test must not depend on a registry answering.
-var depClosureOf = func(proj, ver, osn, arch string) ([]artifact.Resolved, error) {
+// depClosureOf is the declared runtime closure of one staged package, read
+// through resolveClosureFor, the seam a test must use: it must not depend on a
+// registry answering.
+func depClosureOf(proj, ver, osn, arch string) ([]artifact.Resolved, error) {
 	return resolveClosureFor(map[string]string{proj: "=" + ver}, osn, arch)
 }
 
@@ -293,13 +294,9 @@ func linkOffPath(o stageOptions, zpkgDir string) int {
 			src := ps[len(ps)-1]
 			for _, dir := range base {
 				link := filepath.Join(dir, name)
-				if _, err := os.Lstat(link); err == nil {
-					continue
-				}
-				rel, err := filepath.Rel(dir, src)
-				if err != nil {
-					continue
-				}
+				// Two absolute paths always have a relative form. A name already there
+				// is never replaced: Symlink refuses it, and it is logged below.
+				rel, _ := filepath.Rel(dir, src)
 				if err := os.Symlink(rel, link); err != nil {
 					o.Log(fmt.Sprintf("builder: loader path: link %s: %v", link, err))
 					continue
@@ -315,7 +312,7 @@ func linkOffPath(o stageOptions, zpkgDir string) int {
 			}
 		}
 		if !progressed {
-			return made
+			break
 		}
 	}
 	return made
