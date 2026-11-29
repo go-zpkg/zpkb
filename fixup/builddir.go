@@ -3,15 +3,17 @@ package fixup
 import (
 	"bytes"
 	"fmt"
+	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
 )
 
-// fixStagingData removes the +builddir staging prefix from every installed file
-// the narrower passes left it in: the text under share/ and lib/ that
-// fixStagingScripts never looked at, and the string literals inside ELF
-// binaries and static archives.
+// fixStagingData removes the +builddir staging prefix from the installed TEXT
+// the narrower passes left it in: the files under share/ and lib/ that
+// fixStagingScripts never looked at.
 //
 // Seed pass 1i measured what it costs to leave it:
 //
@@ -28,40 +30,43 @@ import (
 // declined: the staging suffix exists so a build that fails, or two that run
 // at once, never write into a directory a consumer can already resolve (the
 // runner renames the finished tree into place), and every recipe's
-// `make install` would then write straight into the store. Rewriting keeps
-// that and costs nothing the recipe can see.
+// `make install` would then write straight into the store.
 //
-// Text is rewritten as text. A binary is rewritten IN PLACE AT FIXED WIDTH:
-// the final prefix is the staging prefix minus its "+builddir" suffix, so the
-// replacement is always shorter, and the rest of the NUL-terminated string is
-// moved left with the freed bytes zeroed. No offset in the file changes, which
-// is the reason a plain ReplaceAll is wrong for an ELF (stagingscripts.go). The
-// one thing this cannot see is a second pointer into the MIDDLE of such a
-// literal (tail merging of "…/share" into "…+builddir/share"); the gate below
-// makes the remaining cases loud rather than silent.
-func fixStagingData(prefix, buildInstall string, skipMachO bool, log func(string, ...any)) error {
-	return eachFileNaming(prefix, buildInstall, func(p string, b []byte) error {
-		if bytes.IndexByte(b, 0) < 0 {
-			return rewriteFile(p, buildInstall, "", prefix, log)
+// WHAT IS REWRITTEN, and what is not (v0.127.0). v0.126.0 also rewrote
+// binaries in place at fixed width. An adversarial review showed that this
+// silently corrupts a Go binary (strings are pointer+length, packed back to
+// back, so the shift moves the neighbours), a stored zip member and a gzip
+// stream (their CRC-32), and a second pointer into the middle of a merged
+// literal, and that the gate still passed. A binary is therefore NEVER
+// rewritten here: only a file that is valid UTF-8, holds no NUL byte and is not
+// length-prefixed text (PHP serialize, as in PEAR's .registry) is edited as
+// text. Anything else that names the staging path is left as it is and the gate
+// below refuses it, listing the file; `skip keep-builddir` is the recipe's
+// explicit escape.
+func fixStagingData(prefix, buildInstall string, log func(string, ...any)) error {
+	return eachFileNaming(prefix, buildInstall, func(p string, b []byte, link bool) error {
+		if link || !isPlainText(b) {
+			return nil
 		}
-		if skipMachO && isMachO(p) {
-			return nil // macho.go owns install names; the gate leaves them to it
-		}
-		log("fixing %s (in place, fixed width)", p)
-		restore, err := ensureWritable(p)
-		if err != nil {
-			return err
-		}
-		defer restore()
-		// The mode is only used when the file is created, and it exists.
-		return osWriteFile(p, padRewrite(b, buildInstall, prefix), 0)
+		return rewriteFile(p, buildInstall, "", prefix, log)
 	})
 }
 
+// serialized matches the length prefix of PHP serialize (s:12:"…"): editing the
+// text inside it without recomputing the count leaves a file PHP rejects.
+var serialized = regexp.MustCompile(`s:[0-9]+:"`)
+
+// isPlainText reports whether b can be edited as text without breaking a format
+// that counts its bytes: valid UTF-8, no NUL, no length-prefixed strings.
+func isPlainText(b []byte) bool {
+	return bytes.IndexByte(b, 0) < 0 && utf8.Valid(b) && !serialized.Match(b)
+}
+
 // eachFileNaming calls fn for every regular file under dir whose bytes contain
-// name, with those bytes. Nothing is called when name is empty or is dir itself
-// (no staging prefix, or one equal to the final one).
-func eachFileNaming(dir, name string, fn func(path string, b []byte) error) error {
+// name, with those bytes (link false), and for every symbolic link whose target
+// contains name, with the target (link true). Nothing is called when name is
+// empty or is dir itself (no staging prefix, or one equal to the final one).
+func eachFileNaming(dir, name string, fn func(path string, b []byte, link bool) error) error {
 	if name == "" || name == dir {
 		return nil
 	}
@@ -77,51 +82,44 @@ func eachFileNaming(dir, name string, fn func(path string, b []byte) error) erro
 			}
 			continue
 		}
-		if !e.Type().IsRegular() {
+		var b []byte
+		link := e.Type()&os.ModeSymlink != 0
+		switch {
+		case link:
+			t, err := osReadlink(p)
+			if err != nil {
+				return err
+			}
+			b = []byte(t)
+		case e.Type().IsRegular():
+			if b, err = osReadFile(p); err != nil {
+				return err
+			}
+		default:
 			continue
-		}
-		b, err := osReadFile(p)
-		if err != nil {
-			return err
 		}
 		if !bytes.Contains(b, []byte(name)) {
 			continue
 		}
-		if err := fn(p, b); err != nil {
+		if err := fn(p, b, link); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// padRewrite replaces every occurrence of from by to (never longer than from)
-// inside b, keeping the length of b: the text after the occurrence, up to the
-// string's terminating NUL, moves left and the freed bytes become NUL.
-func padRewrite(b []byte, from, to string) []byte {
-	// One NUL past the end, so every occurrence has a terminator to find.
-	out := append(append([]byte(nil), b...), 0)
-	for i := 0; ; {
-		k := bytes.Index(out[i:], []byte(from))
-		if k < 0 {
-			return out[:len(b)]
-		}
-		at := i + k
-		end := at + bytes.IndexByte(out[at:], 0)
-		seg := strings.ReplaceAll(string(out[at:end]), from, to)
-		n := copy(out[at:end], seg)
-		clear(out[at+n : end])
-		i = at + len(to)
-	}
-}
-
-// checkNoBuilddir refuses a staged tree in which any file still names the
-// +builddir path: it names a directory that is gone once the tree is installed.
-// A Mach-O the rewrite could not fit (macho.go logs "skip macho") is tolerated
-// there and not judged here.
+// checkNoBuilddir refuses a staged tree in which any file, or the target of any
+// symbolic link, still names the +builddir path: it names a directory that is
+// gone once the tree is installed. A Mach-O (macho.go owns its install names
+// and logs "skip macho" for one it could not fit) is tolerated on darwin and
+// not judged here.
 func checkNoBuilddir(prefix, buildInstall string, skipMachO bool) error {
 	var hits []string
-	err := eachFileNaming(prefix, buildInstall, func(p string, _ []byte) error {
-		if !(skipMachO && isMachO(p)) {
+	err := eachFileNaming(prefix, buildInstall, func(p string, _ []byte, link bool) error {
+		switch {
+		case link:
+			hits = append(hits, relTo(p, prefix)+" (symlink)")
+		case !(skipMachO && isMachO(p)):
 			hits = append(hits, relTo(p, prefix))
 		}
 		return nil
@@ -131,6 +129,6 @@ func checkNoBuilddir(prefix, buildInstall string, skipMachO bool) error {
 	}
 	sort.Strings(hits)
 	shown := hits[:min(len(hits), 20)]
-	return fmt.Errorf("%d installed file(s) still name the staging path %s, which does not exist once the tree is installed: %s (opt out with skip keep-builddir)",
+	return fmt.Errorf("%d installed file(s) still name the staging path %s, which does not exist once the tree is installed (binaries, archives, compressed or length-prefixed files are never rewritten): %s (opt out with skip keep-builddir)",
 		len(hits), buildInstall, strings.Join(shown, ", "))
 }
