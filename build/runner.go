@@ -657,12 +657,23 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	// Rename is atomic within a filesystem, so the swap either happens or
 	// does not; the old tree goes back if the new one cannot land.
 	unlink()
-	if _, err := osStat(paths.BuildInstall); err != nil {
-		// No stage was made: the prefix already existed, so the recipe wrote it
+	staged, statErr := osReadDir(paths.BuildInstall)
+	switch {
+	case statErr != nil || (len(staged) == 0 && installPreexisted):
+		// No stage content: the prefix already existed, so the recipe wrote it
 		// in place (DESTDIR-blind: go build -o {{prefix}}/bin, pip --prefix).
+		// An empty stage must never be renamed over that live prefix.
 		_ = osRemoveAll(paths.StageRoot)
-	} else if err := swapIntoPlace(paths); err != nil {
-		return res, err
+	case len(staged) == 0:
+		// ⛔ The build step succeeded and put nothing in the stage (nor, through
+		// the prefix link, in the prefix): renaming an empty tree onto the
+		// final prefix would publish a package with no files in it.
+		_ = osRemoveAll(paths.StageRoot)
+		return res, fmt.Errorf("stage install: the build installed nothing under %s (does the install step honour DESTDIR?)", paths.Install)
+	default:
+		if err := swapIntoPlace(paths); err != nil {
+			return res, err
+		}
 	}
 	rootfs, err := RootfsSubdir(recipe)
 	if err != nil {
