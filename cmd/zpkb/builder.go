@@ -526,6 +526,9 @@ func stageBuilder(o stageOptions) error {
 			return fmt.Errorf("alias legacy /pkgx paths: %w", err)
 		}
 		o.Log(fmt.Sprintf("builder: %d legacy /pkgx path alias(es)", na))
+		// After the aliases, which are part of what a RUNPATH can name, and before
+		// the census, which asks the loader's question.
+		o.Log(fmt.Sprintf("builder: %d staged librar(ies) linked onto the loader path", linkOffPath(o, zpkgDir)))
 	}
 
 	// /usr, not /usr/local: bk builds under a sanitised PATH that lists
@@ -592,10 +595,13 @@ func stageBuilder(o stageOptions) error {
 	}
 	// Before the container file and after everything is on disk: the census
 	// is about the tree as it will be ENTERED.
-	report, missing := auditStagedSonamesCount(zpkgDir)
-	o.Log(report)
-	if o.RequireSonames && missing > 0 {
-		return fmt.Errorf("--require-sonames: %d soname(s) are NEEDED and provided by no staged artifact (listed above); a tool that wants one exits 127 when a build first runs it — close the closure, or stage the missing library", missing)
+	// ⛔ THE LOADER'S QUESTION, NOT THE TREE'S. "Does the file exist somewhere in
+	// the rootfs" passed pass 1h's seed grep, which then died on
+	// libpcre2-8.so.0 in every test (loaderpath.go).
+	census := censusLoader(o, zpkgDir)
+	o.Log(census.report("builder", zpkgDir))
+	if missing := len(census.unresolved); o.RequireSonames && missing > 0 {
+		return fmt.Errorf("--require-sonames: %d soname(s) are NEEDED and not on the loader path of the binary that needs them (listed above); a tool that wants one exits 127 when a build first runs it — close the closure, or stage the missing library", missing)
 	}
 	if o.Container {
 		n, err := writeLdSoConf(o, zpkgDir)

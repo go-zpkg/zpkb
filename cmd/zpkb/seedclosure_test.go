@@ -40,7 +40,12 @@ func newCarryWorld(t *testing.T) *carryWorld {
 		versionsFor, resolveClosureFor, installFor, setSeedLedger, seedLedgerPath = oldV, oldR, oldI, oldL, oldP
 	})
 	seedLedgerPath = "/real/ledger"
-	setSeedLedger = func(p string) { w.ledgerCalls = append(w.ledgerCalls, p) }
+	setSeedLedger = func(p string) {
+		w.ledgerCalls = append(w.ledgerCalls, p)
+		if strings.HasSuffix(p, ".carry-probe-ledger") { // the real ledger writes its file
+			_ = os.WriteFile(p, []byte("{}"), 0o644)
+		}
+	}
 	versionsFor = func(project, _, _ string) ([]artifact.Ver, bool, error) {
 		w.versionCalls++
 		vs, ok := w.versions[project]
@@ -144,6 +149,9 @@ func TestCarryTakesTheNewestVersionThatProvidesTheSoname(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(o.Root, ".carry-probe")); !os.IsNotExist(err) {
 		t.Errorf("the probe directory was left behind: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(o.Root, ".carry-probe-ledger")); !os.IsNotExist(err) {
+		t.Errorf("the probe ledger file was left in the rootfs (zpkb#568): %v", err)
 	}
 	if _, needed := scanSonames(zpkgDir); len(needed) == 0 {
 		t.Error("the tool no longer needs anything")

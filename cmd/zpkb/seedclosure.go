@@ -103,6 +103,8 @@ func carryOne(o stageOptions, zpkgDir, soname, proj string) (bool, error) {
 	}
 	probe := filepath.Join(o.Root, ".carry-probe")
 	defer os.RemoveAll(probe)
+	probeLedger := filepath.Join(o.Root, ".carry-probe-ledger")
+	defer os.Remove(probeLedger)
 	// A probe is not part of the seed: keep it out of the ledger.
 	defer setSeedLedger(seedLedgerPath)
 	tried := 0
@@ -114,7 +116,7 @@ func carryOne(o stageOptions, zpkgDir, soname, proj string) (bool, error) {
 			continue
 		}
 		_ = os.RemoveAll(probe)
-		setSeedLedger(filepath.Join(o.Root, ".carry-probe-ledger"))
+		setSeedLedger(probeLedger)
 		got := false
 		for _, r := range clo {
 			if r.Project != proj {

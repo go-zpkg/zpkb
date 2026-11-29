@@ -13,6 +13,12 @@ import (
 // DT_NEEDED entries, so a tree can be posed with a soname nothing provides.
 func writeELFNeeded(t *testing.T, path string, needed ...string) {
 	t.Helper()
+	writeELFRunpath(t, path, "", needed...)
+}
+
+// writeELFRunpath is writeELFNeeded with a DT_RUNPATH when runpath is not "".
+func writeELFRunpath(t *testing.T, path, runpath string, needed ...string) {
+	t.Helper()
 	le := binary.LittleEndian
 
 	dynstr := []byte{0}
@@ -22,7 +28,12 @@ func writeELFNeeded(t *testing.T, path string, needed ...string) {
 		dynstr = append(dynstr, n...)
 		dynstr = append(dynstr, 0)
 	}
-	dyn := make([]byte, 0, 16*(len(needed)+1))
+	runOff := len(dynstr)
+	if runpath != "" {
+		dynstr = append(dynstr, runpath...)
+		dynstr = append(dynstr, 0)
+	}
+	dyn := make([]byte, 0, 16*(len(needed)+2))
 	put := func(tag elf.DynTag, val uint64) {
 		var e [16]byte
 		le.PutUint64(e[0:], uint64(tag))
@@ -31,6 +42,9 @@ func writeELFNeeded(t *testing.T, path string, needed ...string) {
 	}
 	for _, o := range offs {
 		put(elf.DT_NEEDED, uint64(o))
+	}
+	if runpath != "" {
+		put(elf.DT_RUNPATH, uint64(runOff))
 	}
 	put(elf.DT_NULL, 0)
 
