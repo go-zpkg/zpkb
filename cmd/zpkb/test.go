@@ -20,6 +20,7 @@ import (
 	"github.com/go-zpkg/zpkb/target"
 	"github.com/go-zpkg/zpkb/versions"
 	"mvdan.cc/sh/v3/interp"
+	"mvdan.cc/sh/v3/syntax"
 )
 
 // exitNoTest is returned when the recipe declares no test: block.
@@ -608,5 +609,33 @@ func needsCompiler(script string) bool {
 			return true
 		}
 	}
-	return false
+	return readsCompilerVar(script)
+}
+
+// compilerVars are the variables a test reads to find its compiler.
+var compilerVars = map[string]bool{"CC": true, "CXX": true}
+
+// readsCompilerVar reports whether the script EXPANDS $CC or $CXX, in any form
+// (`"$CC"`, `${CC:-cc}`, `CC="$CC" make`).
+//
+// scriptCommands cannot see these: it omits a command name built from a
+// variable, because it cannot report one honestly. For the question asked here
+// that omission was a defect. The comment above compilerNames counted 194 tests
+// calling `cc` and "not one" reading $CC; seed pass 1i (2026-11-29) then ran
+// bzip2, libxml2 and openssl tests that do, got no compiler in the sandbox, so
+// $CC was empty and the line died `"": executable file not found in $PATH`,
+// exit 127 (log :161136, :1936, :36032).
+func readsCompilerVar(script string) bool {
+	f, err := syntax.NewParser().Parse(strings.NewReader(script), "")
+	if err != nil {
+		return false
+	}
+	found := false
+	syntax.Walk(f, func(n syntax.Node) bool {
+		if p, ok := n.(*syntax.ParamExp); ok && p.Param != nil && compilerVars[p.Param.Value] {
+			found = true
+		}
+		return !found
+	})
+	return found
 }
