@@ -136,6 +136,32 @@ func TestADestdirBlindRecipeOverAnExistingPrefixInstallsInPlace(t *testing.T) {
 	}
 }
 
+// If the prefix cannot be linked to the stage the build stops there and says
+// so, rather than running a recipe whose {{prefix}} names nothing.
+func TestABuildThatCannotLinkThePrefixStopsBeforeRunning(t *testing.T) {
+	tenv(t)
+	tgt := target.Target{Platform: "linux", Arch: "x86-64"}
+	install := seedInstall(t, "acme.org/tool", tgt)
+	defer func() { osStat = os.Stat }()
+	// the prefix is reported absent while a directory really stands there
+	osStat = func(p string) (os.FileInfo, error) {
+		if p == install {
+			return nil, os.ErrNotExist
+		}
+		return os.Stat(p)
+	}
+	r := okRunner("acme.org/tool", tgt)
+	ran := false
+	r.Run = func(string, []string) error { ran = true; return nil }
+	_, err := r.Build(okRecipe(), "acme.org/tool", "*", tgt, tgt, "")
+	if err == nil || !strings.Contains(err.Error(), "stage install") {
+		t.Errorf("err = %v, want a stage install refusal", err)
+	}
+	if ran {
+		t.Error("the recipe ran without a linked prefix")
+	}
+}
+
 // Each step of linking the prefix to the stage reports its own failure rather
 // than carrying on with a half-made link. A plain file stands where a
 // directory is needed.
