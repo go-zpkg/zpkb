@@ -257,7 +257,14 @@ func WrapTest(o TestWrapOptions) string {
 // (`line 1`) and BASH_COMMAND does not exist (`unbound variable` under set -u);
 // there `__zpkb_where` is answered by cmd/zpkb.failingLineHandler. Real bash
 // has no such command and the `||` falls through to its own two variables.
-const failingLineTrap = `trap '__zpkb_st=$?; echo "zpkb test: line $(__zpkb_where line 2>/dev/null || echo $LINENO) exited $__zpkb_st: $(__zpkb_where cmd 2>/dev/null || echo "${BASH_COMMAND-}")" >&2' ERR`
+//
+// ⛔ ONCE. Under the factory interpreter the trap ran a second time for the
+// enclosing statement of the same failure and printed `line 1 exited 1: echo
+// zpkb test: line 89 …`: the trap's own `echo` had become "the failing command".
+// `fresh` is 1 the first time a failure is asked about and 0 after, `end` marks
+// the trap over, and no command the trap itself runs is remembered. Real bash
+// has neither pseudo command, so it prints every time, as bash fires the trap once.
+const failingLineTrap = `trap '__zpkb_st=$?; [ "$(__zpkb_where fresh 2>/dev/null || echo 1)" = 1 ] && echo "zpkb test: line $(__zpkb_where line 2>/dev/null || echo $LINENO) exited $__zpkb_st: $(__zpkb_where cmd 2>/dev/null || echo "${BASH_COMMAND-}")" >&2; __zpkb_where end 2>/dev/null || :' ERR`
 
 // testPlus renders the `+spec` list: the package under test FIRST, then its
 // test dependencies.

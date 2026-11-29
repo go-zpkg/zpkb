@@ -368,8 +368,10 @@ that is renamed onto it ([GNU Coding Standards §7.2.4](https://www.gnu.org/prep
 2. `make install` must honour `DESTDIR` (exported by the build). A DESTDIR-blind recipe
    (`go build -o {{prefix}}/bin/x`, `pip --prefix`) writes the final prefix directly and
    installs in place; a build that installs nothing is refused.
-3. A post-install step cannot run `{{prefix}}/bin/x` before the rename: a DESTDIR-aware
-   install is still under the stage when the script ends.
+3. While the build runs, `{{prefix}}` is a symlink to the stage, so a step after
+   `make install` (`cd {{prefix}}/lib/pkgconfig && sed -i … *.pc`) sees the installed
+   files; the link is removed before the atomic rename. Not when the same prefix is
+   already installed (a same-hash rebuild): it is never replaced by a link.
 4. The fix-up step still refuses a binary carrying the `+builddir` staging path; it now
    fires only when a recipe really baked `DESTDIR` in.
 

@@ -3,7 +3,6 @@ package build
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -600,6 +599,25 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 		return res, err
 	}
 
+	// ⛔ A step AFTER `make install` reads {{prefix}} (ncurses: `cd
+	// {{prefix}}/lib/pkgconfig; sed -i *.pc`, pcre2: `sed pcre2-config`) and, with
+	// the files staged under DESTDIR, found nothing there (seed pass 1l). While
+	// the build runs, the final prefix is a SYMLINK to the stage, so {{prefix}}
+	// names the files being installed whether they were written through DESTDIR
+	// or straight at the prefix. A symlink rather than a bind mount: it needs no
+	// privilege and no mount namespace, and it exists on every platform builds
+	// run on. It is removed before the swap, so the atomic rename (go-zpkg/zpkb
+	// #292) is untouched. Only when the prefix is NOT there already: a same-hash
+	// rebuild must not replace a live directory the rootfs may point into.
+	unlink := func() {}
+	if !installPreexisted {
+		var err error
+		if unlink, err = linkPrefixToStage(paths); err != nil {
+			return res, fmt.Errorf("stage install: %w", err)
+		}
+	}
+	defer unlink()
+
 	// run (sanitized env), stage, fix-up
 	if err := r.Run(res.ScriptPath, SanitizedEnv(paths.Home, config.ZpkgDir())); err != nil {
 		// Name what the host was asked to supply. Twice now a seed build has
@@ -638,19 +656,10 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	//
 	// Rename is atomic within a filesystem, so the swap either happens or
 	// does not; the old tree goes back if the new one cannot land.
+	unlink()
 	if _, err := osStat(paths.BuildInstall); err != nil {
-		// DESTDIR-blind recipe (go build -o {{prefix}}/bin, pip --prefix, a
-		// hand-written cp): everything is already at the final prefix.
-		if _, ierr := osStat(paths.Install); ierr != nil {
-			return res, fmt.Errorf("stage install: the build installed nothing under %s or %s", paths.BuildInstall, paths.Install)
-		}
-		_ = osRemoveAll(paths.StageRoot)
-	} else if !installPreexisted && dirExists(paths.Install) {
-		// A DESTDIR-aware install plus a few direct writes (mkdir -p
-		// {{prefix}}/share before make install): fold the staged tree in.
-		if err := mergeTree(paths.BuildInstall, paths.Install); err != nil {
-			return res, fmt.Errorf("stage install: %w", err)
-		}
+		// No stage was made: the prefix already existed, so the recipe wrote it
+		// in place (DESTDIR-blind: go build -o {{prefix}}/bin, pip --prefix).
 		_ = osRemoveAll(paths.StageRoot)
 	} else if err := swapIntoPlace(paths); err != nil {
 		return res, err
@@ -718,27 +727,24 @@ func swapIntoPlace(paths config.Paths) error {
 	return nil
 }
 
-func dirExists(p string) bool {
-	fi, err := os.Stat(p)
-	return err == nil && fi.IsDir()
-}
-
-// mergeTree copies src into the existing directory dst, keeping modes and
-// symlinks; a staged file replaces a directly written one of the same name.
-func mergeTree(src, dst string) error {
-	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
+// linkPrefixToStage makes the (absent) final prefix a symlink to the staged
+// tree and returns the function that removes it again. The removal only ever
+// unlinks a symlink: it never deletes a directory that appeared at the prefix.
+func linkPrefixToStage(paths config.Paths) (func(), error) {
+	if err := os.MkdirAll(paths.BuildInstall, 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Dir(paths.Install), 0o755); err != nil {
+		return nil, err
+	}
+	if err := os.Symlink(paths.BuildInstall, paths.Install); err != nil {
+		return nil, err
+	}
+	return func() {
+		if fi, err := os.Lstat(paths.Install); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+			_ = os.Remove(paths.Install)
 		}
-		rel, _ := filepath.Rel(src, p)
-		target := filepath.Join(dst, rel)
-		if d.IsDir() {
-			return os.MkdirAll(target, 0o755)
-		}
-		// A rename moves a symlink as a symlink, and a file with its mode.
-		_ = os.Remove(target)
-		return os.Rename(p, target)
-	})
+	}, nil
 }
 
 func (r *Runner) concurrency() int {
