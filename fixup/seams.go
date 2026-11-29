@@ -20,5 +20,6 @@ var (
 	osMkdirAll   = os.MkdirAll
 	osOpenFile   = os.OpenFile
 	osReadFile   = os.ReadFile
+	osReadlink   = os.Readlink
 	osChmod      = os.Chmod
 )

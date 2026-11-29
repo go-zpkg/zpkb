@@ -85,7 +85,7 @@ func FixUp(opts Options) error {
 	// or of this whole pass (keep-builddir) is not judged by it either.
 	if !has(opts.Skips, "keep-builddir") && !has(opts.Skips, "fix-patchelf") && !has(opts.Skips, "fix-machos") {
 		darwin := opts.Platform == "darwin"
-		if err := fixStagingData(opts.Prefix, opts.BuildInstall, darwin, opts.log); err != nil {
+		if err := fixStagingData(opts.Prefix, opts.BuildInstall, opts.log); err != nil {
 			return err
 		}
 		if err := checkNoBuilddir(opts.Prefix, opts.BuildInstall, darwin); err != nil {
