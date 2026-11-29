@@ -476,7 +476,11 @@ of the file, and `zpkb closure` produces it from the dependency graph.
 Which is why **`seed/order.txt` is not a set and must not become one**. That
 file is a *build order*: inside a dependency cycle the topological order is a
 guess, and `order.txt` is the hand-tuned guess that works — `zpkb closure
---check-order` exists to judge it. `builder/toolchain.txt` is a different
+--check-order` exists to judge it. `--accept-given-up FILE` turns the edges it
+gives up inside a cycle from a report into a budget: each is listed as
+`PROJECT -> DEPENDENCY # why the cycle cannot be avoided`, an unlisted one fails
+the run, and a listed one the order no longer gives up fails as a ceiling to
+lower. `builder/toolchain.txt` is a different
 thing, an *install* list, where order carries nothing; that is the one that
 moved.
 

@@ -32,6 +32,7 @@ func runClosure(args []string, stdout, stderr io.Writer) int {
 	withBuild := fs.Bool("build", false, "follow BUILD dependencies as well as runtime ones. The runtime closure is a DAG and is what a consumer needs; adding build dependencies makes it a graph with cycles, and is what FILLING an architecture from nothing actually requires")
 	pins := fs.Bool("pins", false, "instead of the order, emit the `project@constraint` words a `bk factory --recipes` dispatch needs, one per line, so the version a REQUESTED project builds is the one its dependents can use. A project whose dependents cannot agree is reported as a comment rather than decided")
 	constraints := fs.Bool("constraints", false, "instead of the order, list every project a dependent pins to a version line, and who asks for what. `max_versions=1` builds the newest, and the newest is not always what a dependent can use")
+	acceptGivenUp := fs.String("accept-given-up", "", "with --check-order: a file of `PROJECT -> DEPENDENCY # why the cycle cannot be avoided` lines. An edge the order gives up inside a cycle that the file does not list FAILS the run, and a listed edge the order no longer gives up fails as a ceiling to lower")
 	checkOrderPath := fs.String("check-order", "", "instead of emitting an order, READ one from this file and say what it decided: an edge out of order outside any cycle is a mistake, and the edges it gives up on inside a cycle are the feedback arc set it chose")
 	cycles := fs.Bool("cycles", false, "instead of the order, name the dependency CYCLES: one strongly connected component per line. Inside a component the emitted order is a guess, and a wrong guess shows up as a build that fails several steps later")
 	implicit := fs.Bool("implicit", false, "also name the soname providers this walk cannot reach — dependencies that exist only in the compiled artefact, which no recipe declares")
@@ -56,6 +57,10 @@ func runClosure(args []string, stdout, stderr io.Writer) int {
 	// The plain runtime walk keeps going through closureOf, which the factory
 	// also calls: one path, so `bk closure` cannot describe an order the
 	// factory would not build.
+	if *acceptGivenUp != "" && *checkOrderPath == "" {
+		fmt.Fprintln(stderr, "closure: --accept-given-up only means something with --check-order")
+		return 2
+	}
 	if !*withBuild && !*constraints && !*implicit && !*pins && !*cycles && !*requireStandalone && *checkOrderPath == "" {
 		order, _, _ := closureOf(lset, *overlayDir, *pantryDir, tgt, roots, func(s string) { fmt.Fprintln(stderr, s) })
 		if code := reportUnreadableRoots(roots, order, stderr); code != 0 {
@@ -77,7 +82,7 @@ func runClosure(args []string, stdout, stderr io.Writer) int {
 		return code
 	}
 	if *checkOrderPath != "" {
-		return checkOrder(g, *checkOrderPath, stdout, stderr)
+		return checkOrder(g, *checkOrderPath, *acceptGivenUp, stdout, stderr)
 	}
 	comps := g.cycles()
 	if *cycles {

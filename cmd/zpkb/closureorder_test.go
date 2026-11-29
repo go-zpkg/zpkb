@@ -133,3 +133,93 @@ func TestReadOrderRefusesAFileItCannotScan(t *testing.T) {
 		t.Fatalf("want an error, got %d project(s)", len(got))
 	}
 }
+
+func runOrderAccepting(t *testing.T, pan, order, accept string, roots ...string) (int, string, string) {
+	t.Helper()
+	args := []string{"--recipe-dir", pan, "--platform", "linux/x86-64", "--build", "--check-order", order, "--accept-given-up", accept}
+	var out, errb bytes.Buffer
+	code := runClosure(append(args, roots...), &out, &errb)
+	return code, out.String(), errb.String()
+}
+
+func writeAccept(t *testing.T, lines ...string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "accept.txt")
+	if err := os.WriteFile(p, []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+// TestAcceptGivenUpFailsOnAnEdgeNobodyDecided is the python.org ->
+// tcl-lang.org/tk case. That edge sat inside a 15-member cycle, was printed as
+// "given up, all INSIDE a cycle", and exited 0 for weeks, because inside a cycle
+// every edge is reported as unavoidable. With an accept file the edge is a
+// failure unless somebody wrote down why the cycle cannot be avoided, so an
+// avoidable cycle that nobody listed cannot hide.
+func TestAcceptGivenUpFailsOnAnEdgeNobodyDecided(t *testing.T) {
+	pan := cyclePantry(t)
+	order := writeOrder(t, "lib.org", "gcc.org", "certs.org", "curl.org") // gives up curl.org -> certs.org
+	// Without the flag the run passes: that is the gap.
+	if code, out, errb := runOrder(t, pan, "", order, "curl.org", "gcc.org"); code != 0 {
+		t.Fatalf("baseline code = %d\n%s%s", code, out, errb)
+	}
+	none := writeAccept(t, "# nothing is accepted")
+	code, _, errb := runOrderAccepting(t, pan, order, none, "curl.org", "gcc.org")
+	if code != 1 || !strings.Contains(errb, "certs.org -> curl.org") || !strings.Contains(errb, "does not accept") {
+		t.Fatalf("code = %d, want 1 naming the edge:\n%s", code, errb)
+	}
+
+	// Listed with its reason: passes.
+	ok := writeAccept(t,
+		"certs.org -> curl.org # curl.org needs the bundle certs.org installs, and certs.org needs curl.org to fetch it",
+		"gcc.org -> gcc.org # gcc bootstraps itself")
+	if code, out, errb := runOrderAccepting(t, pan, order, ok, "curl.org", "gcc.org"); code != 0 {
+		t.Fatalf("code = %d\n%s%s", code, out, errb)
+	}
+}
+
+// A listed edge the order no longer gives up is a ceiling to lower.
+func TestAcceptGivenUpFailsOnAStaleEntry(t *testing.T) {
+	pan := cyclePantry(t)
+	order := writeOrder(t, "lib.org", "gcc.org", "certs.org", "curl.org")
+	acc := writeAccept(t,
+		"certs.org -> curl.org # real",
+		"gcc.org -> gcc.org # real",
+		"gcc.org -> lib.org # no longer given up")
+	code, _, errb := runOrderAccepting(t, pan, order, acc, "curl.org", "gcc.org")
+	if code != 1 || !strings.Contains(errb, "gcc.org -> lib.org") || !strings.Contains(errb, "no longer gives up") {
+		t.Fatalf("code = %d:\n%s", code, errb)
+	}
+}
+
+func TestReadAcceptedGivenUpRefusesWhatItCannotTrust(t *testing.T) {
+	for name, lines := range map[string][]string{
+		"no reason":   {"a -> b"},
+		"empty why":   {"a -> b #   "},
+		"no arrow":    {"a b # why"},
+		"duplicate":   {"a -> b # one", "a -> b # two"},
+		"empty":       {""},
+		"empty ends":  {"-> b # why"},
+		"empty start": {"a -> # why"},
+	} {
+		if _, err := readAcceptedGivenUp(writeAccept(t, lines...)); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+	got, err := readAcceptedGivenUp(writeAccept(t, "# c", "", "a -> b # because"))
+	if err != nil || got["a -> b"] != "because" {
+		t.Errorf("got %v, %v", got, err)
+	}
+	if _, err := readAcceptedGivenUp(filepath.Join(t.TempDir(), "absent")); err == nil {
+		t.Error("a missing file must be an error")
+	}
+}
+
+func TestAcceptGivenUpNeedsCheckOrder(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := runClosure([]string{"--accept-given-up", "x", "curl.org"}, &out, &errb)
+	if code != 2 || !strings.Contains(errb.String(), "--check-order") {
+		t.Fatalf("code = %d: %s", code, errb.String())
+	}
+}
