@@ -81,6 +81,17 @@ func FixUp(opts Options) error {
 	if err := fixStagingScripts(opts.Prefix, opts.BuildInstall, opts.log); err != nil {
 		return err
 	}
+	// A recipe that opted out of the binary rewrite (fix-patchelf, fix-machos)
+	// or of this whole pass (keep-builddir) is not judged by it either.
+	if !has(opts.Skips, "keep-builddir") && !has(opts.Skips, "fix-patchelf") && !has(opts.Skips, "fix-machos") {
+		darwin := opts.Platform == "darwin"
+		if err := fixStagingData(opts.Prefix, opts.BuildInstall, darwin, opts.log); err != nil {
+			return err
+		}
+		if err := checkNoBuilddir(opts.Prefix, opts.BuildInstall, darwin); err != nil {
+			return err
+		}
+	}
 	if !has(opts.Skips, "libtool-cleanup") {
 		if err := removeLaFiles(opts.Prefix, opts.log); err != nil {
 			return err
