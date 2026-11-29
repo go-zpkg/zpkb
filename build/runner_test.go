@@ -70,7 +70,14 @@ func okRunner(project string, tgt target.Target) *Runner {
 		WriteArtifact:  func(_, _, _, _, _, out string) (string, error) { return filepath.Join(out, "b.tar.gz"), nil },
 		ZpkxBin:        "/pkgx/bin/pkgx", BashPath: "/bin/bash",
 	}
-	r.Run = func(string, []string) error { return os.MkdirAll(r.BuildInstall, 0o755) }
+	// A build must install something: an empty stage is refused, so the stub
+	// writes one file, as a real DESTDIR install would.
+	r.Run = func(string, []string) error {
+		if err := os.MkdirAll(filepath.Join(r.BuildInstall, "bin"), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(r.BuildInstall, "bin", "tool"), []byte("x"), 0o755)
+	}
 	return r
 }
 
@@ -408,8 +415,9 @@ func TestBuildStageInstallDestExists(t *testing.T) {
 	tgt := target.Target{Platform: "linux", Arch: "x86-64"}
 	project := "acme.org/tool"
 	r := okRunner(project, tgt)
-	r.Run = func(string, []string) error {
-		if err := os.MkdirAll(r.BuildInstall, 0o755); err != nil {
+	realRun := r.Run
+	r.Run = func(p string, e []string) error {
+		if err := realRun(p, e); err != nil {
 			return err
 		}
 		// a prior/duplicate install already occupies the final hashed prefix

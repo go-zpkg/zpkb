@@ -67,7 +67,14 @@ func stubFactory() func(string) *build.Runner {
 			FixUp:          func(fixup.Options) error { return nil },
 			WriteArtifact:  func(_, _, _, _, _, out string) (string, error) { return filepath.Join(out, "b.tgz"), nil },
 		}
-		r.Run = func(string, []string) error { return os.MkdirAll(r.BuildInstall, 0o755) }
+		// An empty stage is refused, so the stub installs one file, as a real
+		// DESTDIR install would.
+		r.Run = func(string, []string) error {
+			if err := os.MkdirAll(filepath.Join(r.BuildInstall, "bin"), 0o755); err != nil {
+				return err
+			}
+			return os.WriteFile(filepath.Join(r.BuildInstall, "bin", "tool"), []byte("x"), 0o755)
+		}
 		return r
 	}
 }

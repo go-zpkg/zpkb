@@ -53,6 +53,7 @@ func TestProofPropsInBuildDir(t *testing.T) {
 	rec.Dependencies = nil
 	rec.Build = map[string]any{"script": []any{"test -f props/iconv.patch"}}
 
+	realRun := r.Run
 	r.Run = func(scriptPath string, env []string) error {
 		cmd := exec.Command(bash, scriptPath)
 		cmd.Env = env
@@ -64,7 +65,7 @@ func TestProofPropsInBuildDir(t *testing.T) {
 		// the build's identity, so a stub that composed its own path would
 		// create a directory the build does not look in — and the failure
 		// would read as "the script did not install anything".
-		return os.MkdirAll(r.BuildInstall, 0o755)
+		return realRun(scriptPath, env)
 	}
 
 	if _, err := r.Build(rec, project, "*", tgt, tgt, ""); err != nil {

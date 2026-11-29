@@ -20,13 +20,14 @@ func TestPrefixIsTheFinalOneAndDestdirIsTheStage(t *testing.T) {
 	tgt := target.Target{Platform: "linux", Arch: "x86-64"}
 	r := okRunner("acme.org/tool", tgt)
 	var script string
-	r.Run = func(path string, _ []string) error {
+	realRun := r.Run
+	r.Run = func(path string, e []string) error {
 		b, err := os.ReadFile(path)
 		if err != nil {
 			return err
 		}
 		script = string(b)
-		return os.MkdirAll(r.BuildInstall, 0o755)
+		return realRun(path, e)
 	}
 	rec := okRecipe()
 	rec.Build = map[string]any{"script": []any{"./configure --prefix={{prefix}}"}}
@@ -133,6 +134,67 @@ func TestADestdirBlindRecipeOverAnExistingPrefixInstallsInPlace(t *testing.T) {
 	}
 	if _, err := os.Stat(install + "+builddir"); err == nil {
 		t.Error("the staging directory was left behind")
+	}
+}
+
+// A build step that succeeds but installs nothing is refused, whether the
+// stage was made by the recipe or only by the prefix link, and leaves neither
+// a prefix nor a staging directory behind.
+func TestABuildThatInstallsNothingIsRefused(t *testing.T) {
+	for name, run := range map[string]func(r *Runner) func(string, []string) error{
+		"empty stage dir": func(r *Runner) func(string, []string) error {
+			return func(string, []string) error { return os.MkdirAll(r.BuildInstall, 0o755) }
+		},
+		"nothing at all": func(*Runner) func(string, []string) error {
+			return func(string, []string) error { return nil }
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			tenv(t)
+			tgt := target.Target{Platform: "linux", Arch: "x86-64"}
+			r := okRunner("acme.org/tool", tgt)
+			r.Run = run(r)
+			_, err := r.Build(okRecipe(), "acme.org/tool", "*", tgt, tgt, "")
+			if err == nil || !strings.Contains(err.Error(), "installed nothing") {
+				t.Fatalf("err = %v, want the empty stage refused", err)
+			}
+			if _, err := os.Lstat(r.Install); err == nil {
+				t.Error("a prefix was left behind")
+			}
+			if _, err := os.Stat(r.Install + "+builddir"); err == nil {
+				t.Error("the staging directory was left behind")
+			}
+		})
+	}
+}
+
+// A stage with a file in it still installs, and an empty stage over a prefix
+// that already exists is never renamed on top of it.
+func TestANonEmptyStageStillInstallsAndAnEmptyOneSparesALivePrefix(t *testing.T) {
+	tenv(t)
+	tgt := target.Target{Platform: "linux", Arch: "x86-64"}
+	r := okRunner("acme.org/tool", tgt)
+	r.Run = func(string, []string) error {
+		if err := os.MkdirAll(filepath.Join(r.BuildInstall, "bin"), 0o755); err != nil {
+			return err
+		}
+		return os.WriteFile(filepath.Join(r.BuildInstall, "bin", "tool"), []byte("x"), 0o755)
+	}
+	res, err := r.Build(okRecipe(), "acme.org/tool", "*", tgt, tgt, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(res.Install, "bin", "tool")); err != nil {
+		t.Fatalf("the staged file did not land: %v", err)
+	}
+	// same-hash rebuild whose recipe made an empty stage: the live prefix stays
+	r2 := okRunner("acme.org/tool", tgt)
+	r2.Run = func(string, []string) error { return os.MkdirAll(r2.BuildInstall, 0o755) }
+	if _, err := r2.Build(okRecipe(), "acme.org/tool", "*", tgt, tgt, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(res.Install, "bin", "tool")); err != nil {
+		t.Errorf("the live prefix was replaced by an empty stage: %v", err)
 	}
 }
 
