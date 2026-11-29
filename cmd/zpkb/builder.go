@@ -433,8 +433,8 @@ type stageOptions struct {
 	// /pkgx paths: a seed carries the closure of what it ships.
 	Carry   bool
 	Overlay string
-	Dist           string
-	Log            func(string)
+	Dist    string
+	Log     func(string)
 }
 
 // stageBuilder materialises the rootfs. Order matters: the closure has to be
