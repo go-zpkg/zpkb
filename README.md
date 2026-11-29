@@ -359,6 +359,20 @@ Not covered: `sources` takes no git `ref` (a commit is not a hash of bytes),
 and an unpinned `curl` in a build script is still not detected: refusing those is the lint
 asked for in go-zpkg/zpkb#487. (The digests above are illustrative.)
 
+## The build prefix and `DESTDIR` (v0.128.0)
+
+A recipe is configured at the prefix it will run from and installed into a stage
+that is renamed onto it ([GNU Coding Standards §7.2.4](https://www.gnu.org/prep/standards/html_node/DESTDIR.html)).
+
+1. `{{prefix}}` is the final prefix, so compiled-in paths are right. It no longer ends in `+builddir`.
+2. `make install` must honour `DESTDIR` (exported by the build). A DESTDIR-blind recipe
+   (`go build -o {{prefix}}/bin/x`, `pip --prefix`) writes the final prefix directly and
+   installs in place; a build that installs nothing is refused.
+3. A post-install step cannot run `{{prefix}}/bin/x` before the rename: a DESTDIR-aware
+   install is still under the stage when the script ends.
+4. The fix-up step still refuses a binary carrying the `+builddir` staging path; it now
+   fires only when a recipe really baked `DESTDIR` in.
+
 ## Why
 
 Completes the pure-Go [`go-zpkg`](https://github.com/go-zpkg) family (artifact / zpkm /
