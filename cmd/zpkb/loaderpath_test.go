@@ -270,6 +270,65 @@ func TestLinkOffPathNamesTheCopiesItChoseFrom(t *testing.T) {
 	}
 }
 
+// ⛔ Seed pass 1n (curl job log :42262): libicuuc.so.71 was linked into the libc
+// directory but its own NEEDED libicudata.so.71 was not, so a program that
+// loaded it through that link died on the missing library. The whole closure
+// follows, however deep, and a dependency nothing provides is left alone.
+func TestLinkOffPathCarriesTheNeededClosure(t *testing.T) {
+	zpkgDir, o := seedTree(t, nil)
+	icu := filepath.Join(zpkgDir, "icu.org/v71/v71.1-hicu/lib")
+	writeELFNeeded(t, filepath.Join(icu, "libicuuc.so.71"), "libicudata.so.71", "libghost.so.1", "/abs/libpath.so", "libc.so.6")
+	writeELFNeeded(t, filepath.Join(icu, "libicudata.so.71"), "libdeep.so.1", "libicuuc.so.71")
+	writeELFNeeded(t, filepath.Join(icu, "libdeep.so.1"))
+	if err := os.WriteFile(filepath.Join(icu, "notelf.so.9"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writeELFNeeded(t, filepath.Join(zpkgDir, "curl.se/v8/v8.1-hcurl/bin/curl"), "libicuuc.so.71", "libc.so.6")
+	libc := filepath.Join(zpkgDir, "gnu.org/glibc/v2.44.0-hglibc/lib/glibc-2.44")
+	if n := linkOffPath(o, zpkgDir); n != 4 { // seedTree's grep needs libpcre2-8.so.0 as well
+		t.Errorf("made %d links, want libicuuc, libicudata, libdeep and libpcre2-8", n)
+	}
+	for _, l := range []string{"libicuuc.so.71", "libicudata.so.71", "libdeep.so.1"} {
+		if _, err := os.Stat(filepath.Join(libc, l)); err != nil {
+			t.Errorf("%s does not reach its library through the libc directory: %v", l, err)
+		}
+	}
+	if _, err := os.Lstat(filepath.Join(libc, "libghost.so.1")); err == nil {
+		t.Error("a library nothing provides was linked")
+	}
+	if c := censusLoader(o, zpkgDir); len(c.unresolved["libicudata.so.71"]) != 0 {
+		t.Errorf("libicudata.so.71 is still unresolved: %+v", c.unresolved)
+	}
+	// A source that is not an ELF has no dependencies to carry.
+	if n := carryNeeded(o, zpkgDir, libc, filepath.Join(icu, "notelf.so.9"), map[string]bool{}); n != 0 {
+		t.Errorf("a file that is not an ELF carried %d links", n)
+	}
+}
+
+// A dependency link that cannot be made is logged and not counted.
+func TestCarryNeededLogsALinkItCannotMake(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only directory")
+	}
+	zpkgDir, o := seedTree(t, nil)
+	icu := filepath.Join(zpkgDir, "icu.org/v71/v71.1-hicu/lib")
+	writeELFNeeded(t, filepath.Join(icu, "libicuuc.so.71"), "libicudata.so.71")
+	writeELFNeeded(t, filepath.Join(icu, "libicudata.so.71"))
+	libc := filepath.Join(zpkgDir, "gnu.org/glibc/v2.44.0-hglibc/lib/glibc-2.44")
+	if err := os.Chmod(libc, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(libc, 0o755) })
+	var logged []string
+	o.Log = func(s string) { logged = append(logged, s) }
+	if n := carryNeeded(o, zpkgDir, libc, filepath.Join(icu, "libicuuc.so.71"), map[string]bool{}); n != 0 {
+		t.Errorf("made %d links into a read-only directory", n)
+	}
+	if len(logged) != 1 || !strings.Contains(logged[0], "loader path: link ") {
+		t.Errorf("log: %v", logged)
+	}
+}
+
 // A link that cannot be made is logged and not counted.
 func TestLinkOffPathLogsALinkItCannotMake(t *testing.T) {
 	if os.Geteuid() == 0 {

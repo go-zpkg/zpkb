@@ -268,6 +268,13 @@ func (c loaderCensus) report(who, trim string) string {
 //
 // A name that already exists there is never replaced. It returns the number of
 // links made.
+//
+// ⛔ A LIBRARY CARRIED INTO THE DIRECTORY IS LOADED FROM THERE, AND ITS OWN
+// DEPENDENCIES ARE SEARCHED FROM THERE TOO. The census resolves a library's
+// NEEDED where the library really sits, next to its siblings, so it called
+// libicuuc.so.71 resolved while libicudata.so.71 stayed in the icu prefix: seed
+// pass 1n, a conftest died on libicudata.so.71 (curl job log :42262). So the
+// whole NEEDED closure of a carried library follows it (carryNeeded).
 func linkOffPath(o stageOptions, zpkgDir string) int {
 	base := loaderBase(zpkgDir)
 	made := 0
@@ -303,6 +310,7 @@ func linkOffPath(o stageOptions, zpkgDir string) int {
 				}
 				made++
 				progressed = true
+				made += carryNeeded(o, zpkgDir, dir, src, map[string]bool{name: true})
 				extra := ""
 				if len(ps) > 1 {
 					extra = fmt.Sprintf(" (%d staged copies; the last by path)", len(ps))
@@ -316,4 +324,49 @@ func linkOffPath(o stageOptions, zpkgDir string) int {
 		}
 	}
 	return made
+}
+
+// carryNeeded links into dir every library the one at src NEEDS that dir does not
+// already hold, then theirs in turn, and returns the number of links made. A
+// dependency nothing in the rootfs provides is left to the census to report.
+func carryNeeded(o stageOptions, zpkgDir, dir, src string, done map[string]bool) int {
+	f, err := elf.Open(src)
+	if err != nil {
+		return 0
+	}
+	libs, _ := f.DynString(elf.DT_NEEDED)
+	f.Close()
+	made := 0
+	for _, l := range libs {
+		if done[l] || strings.Contains(l, "/") || hasLib(dir, l) {
+			continue
+		}
+		done[l] = true
+		dep := providerOf(zpkgDir, l)
+		if dep == "" {
+			continue
+		}
+		rel, _ := filepath.Rel(dir, dep)
+		if err := os.Symlink(rel, filepath.Join(dir, l)); err != nil {
+			o.Log(fmt.Sprintf("builder: loader path: link %s: %v", filepath.Join(dir, l), err))
+			continue
+		}
+		made++
+		o.Log(fmt.Sprintf("builder: loader path: %s is NEEDED by a library linked into %s; linked with it", l, strings.TrimPrefix(dir, o.Root)))
+		made += carryNeeded(o, zpkgDir, dir, dep, done)
+	}
+	return made
+}
+
+// providerOf is the path of a staged file called name, the last by path as
+// linkOffPath chooses, or "" when there is none.
+func providerOf(zpkgDir, name string) string {
+	var found string
+	_ = filepath.WalkDir(zpkgDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && d.Name() == name && p > found {
+			found = p
+		}
+		return nil
+	})
+	return found
 }
