@@ -36,14 +36,23 @@ func runOnlyVersion(t *testing.T, project string, other bool) (seen map[string]s
 		}
 		return old + sub + ":"
 	}
+	// The old version's lib directory, and a second one that holds libc.so.6: the
+	// seed's loader directory, which carries other projects' libraries too.
+	if err := os.MkdirAll(old+"/seedlibc", 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(old+"/seedlibc/libc.so.6", nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	stub := `zpkx_stub() {
+  echo 'export LD_LIBRARY_PATH="` + oldEntries("/lib") + oldEntries("/seedlibc") + `/nowhere/lib"'
   echo 'export CPATH="` + oldEntries("/include") + zlib + `/include:` + lookalike + `/include"'
   echo 'export LIBRARY_PATH="` + oldEntries("/lib") + `/nowhere/lib"'
   echo 'export PKG_CONFIG_PATH="` + oldEntries("/lib/pkgconfig") + zlib + `/lib/pkgconfig"'
   echo 'export CMAKE_PREFIX_PATH="` + oldEntries("") + zlib + `"'
 }
 `
-	body := `echo "CPATH=$CPATH"; echo "LIBRARY_PATH=$LIBRARY_PATH"; echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH"; echo "CMAKE_PREFIX_PATH=$CMAKE_PREFIX_PATH"`
+	body := `echo "LD_LIBRARY_PATH=$LD_LIBRARY_PATH"; echo "CPATH=$CPATH"; echo "LIBRARY_PATH=$LIBRARY_PATH"; echo "PKG_CONFIG_PATH=$PKG_CONFIG_PATH"; echo "CMAKE_PREFIX_PATH=$CMAKE_PREFIX_PATH"`
 	s := stub + WrapTest(TestWrapOptions{
 		UserScript:    body,
 		Package:       "", // staged: the package is not asked of any registry
@@ -101,6 +110,25 @@ func TestTestEnvironmentHoldsOnlyTheVersionUnderTest(t *testing.T) {
 	// Said, not silent: a dependency that needs the other version is reported.
 	if !strings.Contains(stderr, "v1.10.0-hold") || !strings.Contains(stderr, "other versions") {
 		t.Errorf("the dropped version is not reported on stderr: %q", stderr)
+	}
+}
+
+// ⛔ Seed pass 1n, run 46426242498: with gnu.org/glibc under test the seed's glibc
+// directory was taken off LD_LIBRARY_PATH, and it holds the libraries the
+// builder linked into it (libtinfow.so.6, ...), so /bin/sh died with exit 127.
+// A directory holding libc.so.6 is the loader's, and stays; the project's
+// other directories are still dropped, and the stderr line does not name it.
+func TestTestEnvironmentKeepsTheSeedLoaderDirectory(t *testing.T) {
+	seen, stderr := runOnlyVersion(t, "lz4.org", true)
+	ld := seen["LD_LIBRARY_PATH"]
+	if !strings.Contains(ld, "v1.10.0-hold/seedlibc") {
+		t.Errorf("the directory holding libc.so.6 was taken off LD_LIBRARY_PATH: %s", ld)
+	}
+	if strings.Contains(ld, "v1.10.0-hold/lib") {
+		t.Errorf("another directory of the old version is still on LD_LIBRARY_PATH: %s", ld)
+	}
+	if strings.Contains(stderr, "seedlibc") {
+		t.Errorf("a directory that was kept is reported as dropped: %q", stderr)
 	}
 }
 
