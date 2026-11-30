@@ -262,16 +262,17 @@ func TestTheFactoryRefusesASeededRunWithAnOlderZpkx(t *testing.T) {
 	}
 }
 
-// ci.yml's real-zpkx lane installs the zpkx this code is tested against; the
-// constant must be that tag.
+// ci.yml's real-zpkx lane installs the zpkx this code is tested against, read
+// from the tools/zpkx side module (not `go install pkg@version`, which makes
+// sum.golang.org 404 after every new zpkx tag); the constant must be that tag.
 func TestMinZpkxVersionIsTheTagCIInstalls(t *testing.T) {
-	b, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "ci.yml"))
+	b, err := os.ReadFile(filepath.Join("..", "..", "tools", "zpkx", "go.mod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	m := regexp.MustCompile(`go install github\.com/go-zpkg/zpkx@v(\d+\.\d+\.\d+)\b`).FindAllStringSubmatch(string(b), -1)
+	m := regexp.MustCompile(`(?m)^\s*github\.com/go-zpkg/zpkx v(\d+\.\d+\.\d+)\b`).FindAllStringSubmatch(string(b), -1)
 	if len(m) != 1 {
-		t.Fatalf("expected exactly one `go install github.com/go-zpkg/zpkx@vX.Y.Z` in ci.yml, found %d", len(m))
+		t.Fatalf("expected exactly one `github.com/go-zpkg/zpkx vX.Y.Z` in tools/zpkx/go.mod, found %d", len(m))
 	}
 	if m[0][1] != minZpkxVersion {
 		t.Errorf("ci.yml installs zpkx v%s but minZpkxVersion is %s", m[0][1], minZpkxVersion)

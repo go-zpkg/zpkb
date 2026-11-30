@@ -66,7 +66,7 @@ jobs:
       # it rather than declare it.
       - name: nothing still points at go-zpkg/pantry-overlay
         run: >
-          go run github.com/go-fleettools/fleettools/cmd/staleref@v0.131.0
+          "$(go -C "${{ github.workspace }}/tools/staleref" tool -n github.com/go-fleettools/fleettools/cmd/staleref)"
           --old pantry-overlay --new recipes --ext go
           --allow cmd/zpkb/main.go --allow cmd/zpkb/main_test.go
           --allow config/retired.go --allow .github/workflows/ci.yml .
@@ -130,7 +130,7 @@ jobs:
       - uses: actions/setup-go@v7
         with: { go-version: '1.27.4' }
       - name: install the real zpkx
-        run: GOBIN="$RUNNER_TEMP/zpkx-bin" go install github.com/go-zpkg/zpkx@v0.46.1
+        run: GOBIN="$RUNNER_TEMP/zpkx-bin" go -C "${{ github.workspace }}/tools/zpkx" install github.com/go-zpkg/zpkx
       - name: seed build end to end
         env:
           ZPKB_E2E_ZPKX: ${{ runner.temp }}/zpkx-bin/zpkx
