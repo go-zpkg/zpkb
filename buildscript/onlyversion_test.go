@@ -41,7 +41,22 @@ func runOnlyVersion(t *testing.T, project string, other bool) (seen map[string]s
 	if err := os.MkdirAll(old+"/seedlibc", 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(old+"/seedlibc/libc.so.6", nil, 0o644); err != nil {
+	// On Linux the real tools this script runs (mkdir) load libc.so.6 from
+	// LD_LIBRARY_PATH, so the stand-in is a link to the host's own libc; where
+	// there is none (macOS) an empty file stands for it, as nothing loads it.
+	libc := old + "/seedlibc/libc.so.6"
+	var host string
+	for _, g := range []string{"/lib/*/libc.so.6", "/usr/lib/*/libc.so.6", "/lib64/libc.so.6", "/usr/lib64/libc.so.6", "/lib/libc.so.6", "/usr/lib/libc.so.6"} {
+		if m, _ := filepath.Glob(g); len(m) > 0 {
+			host = m[0]
+			break
+		}
+	}
+	if host != "" {
+		if err := os.Symlink(host, libc); err != nil {
+			t.Fatal(err)
+		}
+	} else if err := os.WriteFile(libc, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 	stub := `zpkx_stub() {
