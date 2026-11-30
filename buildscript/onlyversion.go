@@ -10,6 +10,15 @@ import (
 //
 // Arguments: $1 the project (`lz4.org`), $2 the prefix of the build under test.
 //
+// ⛔ ONE EXCEPTION, THE SEED'S LOADER DIRECTORY. A directory on LD_LIBRARY_PATH
+// that holds libc.so.6 is where every process of the seed finds its libraries,
+// not only the project's own: the builder links the soname of every staged
+// library that is off its binary's loader path into it (linkOffPath in
+// cmd/zpkb/loaderpath.go), so it carries ncurses, ICU, libstdc++ and others by
+// design. With gnu.org/glibc under test, dropping the seed's glibc directory
+// removed libtinfow.so.6 and the test's own /bin/sh died with exit 127 (seed
+// pass 1n, run 46426242498). Such a directory is kept, on the loader path only.
+//
 // It uses nothing but POSIX `case`, `for` and the ${!var} indirection that bash
 // and mvdan.cc/sh share, and it never fails under `set -e`: every conditional is
 // an `if`, so a missing directory is not an abort.
@@ -26,10 +35,14 @@ const onlyVersionBody = `__zpkb_only_version() {
       case "$__ov_d" in
         "$2"|"$2"/*) __ov_kept="${__ov_kept:+$__ov_kept:}$__ov_d" ;;
         */"$1"/v*)
-          case " $__ov_dropped " in
-            *" $__ov_d "*) ;;
-            *) __ov_dropped="${__ov_dropped:+$__ov_dropped }$__ov_d" ;;
-          esac ;;
+          if [ "$__ov_var" = LD_LIBRARY_PATH ] && [ -e "$__ov_d/libc.so.6" ]; then
+            __ov_kept="${__ov_kept:+$__ov_kept:}$__ov_d"
+          else
+            case " $__ov_dropped " in
+              *" $__ov_d "*) ;;
+              *) __ov_dropped="${__ov_dropped:+$__ov_dropped }$__ov_d" ;;
+            esac
+          fi ;;
         *) __ov_kept="${__ov_kept:+$__ov_kept:}$__ov_d" ;;
       esac
     done
