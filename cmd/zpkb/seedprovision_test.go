@@ -769,3 +769,60 @@ func TestPlanVersionsResolveFromThePinnedSeedRegistryOnly(t *testing.T) {
 		t.Errorf("a non-pinned seed registry resolved (err=%v, called=%v)", err, called)
 	}
 }
+
+// 2026-12-01: ONE `net/http: timeout awaiting response headers` from ghcr.io, in
+// the seed-e2e job, turned main red, and the error the build printed was
+// "exit status 1". A transient registry failure is retried a bounded number of
+// times, a refusal never, and the final error says what zpkx said.
+func TestProvisionerRetriesATransientRegistryErrorOnly(t *testing.T) {
+	t.Setenv("ZPKX_SEEDED", "oci://seed")
+	var slept []int
+	old := seedBackoff
+	seedBackoff = func(a int) { slept = append(slept, a) }
+	defer func() { seedBackoff = old }()
+	const timeout = `echo 'zpkx: resolve gnu.org/texinfo v7.3.0: Get "https://ghcr.io/v2/x": net/http: timeout awaiting response headers' >&2; exit 1`
+	for name, c := range map[string]struct {
+		script    func(count string) string
+		wantErr   string
+		wantCalls int
+	}{
+		"one timeout, then fine": {func(n string) string {
+			return "echo x >> '" + n + "'\nif [ \"$(wc -l < '" + n + "')\" -lt 2 ]; then " + timeout + "; fi\necho ok\n"
+		}, "", 2},
+		"always a timeout: bounded": {func(n string) string { return "echo x >> '" + n + "'\n" + timeout + "\n" }, "net/http: timeout awaiting response headers", seedProvisionAttempts},
+		"a refusal is not retried": {func(n string) string {
+			return "echo x >> '" + n + "'\necho 'zpkx: a seed is in force: refused' >&2\nexit 2\n"
+		}, "zpkx said: zpkx: a seed is in force: refused", 1},
+	} {
+		slept = nil
+		count := filepath.Join(t.TempDir(), "calls")
+		p, err := newSeedProvisioner(fakeZpkx(t, c.script(count)), "oci://seed", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Provision([]string{"a"})
+		if c.wantErr == "" && err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+			t.Errorf("%s: error %v, want it to contain %q", name, err, c.wantErr)
+		}
+		b, _ := os.ReadFile(count)
+		if got := strings.Count(string(b), "x"); got != c.wantCalls {
+			t.Errorf("%s: zpkx ran %d times, want %d", name, got, c.wantCalls)
+		}
+		if len(slept) != c.wantCalls-1 {
+			t.Errorf("%s: backed off %d times, want %d", name, len(slept), c.wantCalls-1)
+		}
+		p.Close()
+	}
+}
+
+func TestStderrTailKeepsTheLastBytes(t *testing.T) {
+	w := stderrTail{n: 4}
+	w.Write([]byte("ab"))
+	w.Write([]byte("cdef"))
+	if string(w.b) != "cdef" {
+		t.Errorf("tail = %q, want cdef", w.b)
+	}
+}
