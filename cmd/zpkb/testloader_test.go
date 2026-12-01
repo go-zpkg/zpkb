@@ -117,3 +117,25 @@ func TestTestEnvironmentResolutionFailureWarnsAndKeepsTheTest(t *testing.T) {
 		t.Errorf("loader path added after a failed resolution:\n%s", script)
 	}
 }
+
+// The {{deps.<project>.prefix}} of a test is resolved from the same source as its
+// loader path. mpfr's test names {{deps.gnu.org/gmp.prefix}}; gmp was staged in
+// the same run and is in no registry, so the registry-only resolution left the
+// test NOT-RUN and publish-stage refused it (seed pass 1u). Here the registry
+// seam fails, and only the run's resolver and Built map know the dependency.
+func TestTestDepTokensComeFromTheStagedSetNotOnlyTheRegistries(t *testing.T) {
+	prev := resolveTestDep
+	resolveTestDep = func(string, string) (string, error) {
+		return "", os.ErrNotExist
+	}
+	t.Cleanup(func() { resolveTestDep = prev })
+
+	const recipe = "versions:\n  - 1.2.3\nbuild: make\ndependencies:\n  libx.org: 2\ntest: cc -I{{deps.libx.org.prefix}}/include t.c\n"
+	built := map[string]string{build.BuiltKey("libx.org", "2.0.0"): "hstaged"}
+	script := runTestScript(t, recipe, built, func(string, string) (string, error) { return "2.0.0", nil })
+
+	prefix := artifact.StoreBuildPrefix(os.Getenv("ZPKG_DIR"), "libx.org", artifact.Ver{Raw: "2.0.0"}, "hstaged")
+	if !strings.Contains(script, "-I"+prefix+"/include") {
+		t.Errorf("the staged dependency's prefix did not render:\n%s", script)
+	}
+}
