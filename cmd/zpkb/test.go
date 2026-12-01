@@ -281,7 +281,10 @@ func runRecipeTest(req testRequest, stdout, stderr io.Writer) (testState, error)
 	}
 
 	script, err := renderTest(req.Recipe, req.Project, ver, tag, req.Target, paths, box, req.RecipeDir, req.ZpkxBin, shimDir, req.Staged, req.Provision,
-		testLoaderPrefixes(req, ver, stderr))
+		testLoaderPrefixes(req, ver, stderr), func() ([]moustache.Token, error) {
+			dt, _, err := testDeps(req, ver)
+			return dt, err
+		})
 	if err != nil {
 		fmt.Fprintln(stderr, "error:", err)
 		return testNotRun, err
@@ -357,7 +360,8 @@ func withDist(env []string, dist string) []string {
 // renderTest turns the recipe's test node into the runnable script.
 func renderTest(rec *pantry.Recipe, project, ver, tag string, tgt target.Target,
 	paths config.Paths, box, recipeDir, zpkxBin, shimDir string, staged bool,
-	provision func([]string) (string, error), loader []string) (string, error) {
+	provision func([]string) (string, error), loader []string,
+	depTokens func() ([]moustache.Token, error)) (string, error) {
 	// {{prefix}} is the INSTALLED prefix, not the build's staging directory.
 	// That is the whole difference between this and a build: the test reads
 	// the package where a consumer would find it, so a file the build made and
@@ -402,7 +406,11 @@ func renderTest(rec *pantry.Recipe, project, ver, tag string, tgt target.Target,
 		// `ver` is the version under test, so a version-scoped dependency is
 		// reduced exactly here too — a test environment that unioned the scopes
 		// would install a library the built artifact does not link.
-		dt, _, err := build.DepTokens(rec.Dependencies, testDepMap(rec.Test), tgt, config.ZpkgDir(), resolveTestDep, ver)
+		//
+		// ⛔ The same resolution as the loader path (testDeps): a dependency built
+		// earlier in this run is in no registry, so asking only the registries
+		// left mpfr's test NOT-RUN for a gmp staged minutes before (seed pass 1u).
+		dt, err := depTokens()
 		if err != nil {
 			return "", fmt.Errorf("resolve test deps: %w", err)
 		}
@@ -484,12 +492,25 @@ func testLoaderPrefixes(req testRequest, ver string, stderr io.Writer) []string 
 		// factory, whose runner already resolved these, asks.
 		return nil
 	}
-	_, resolved, err := build.DepTokensBuilt(req.Recipe.Dependencies, testDepMap(req.Recipe.Test), req.Target, config.ZpkgDir(), req.ResolveDep, ver, req.Built)
+	_, resolved, err := testDeps(req, ver)
 	if err != nil {
 		fmt.Fprintln(stderr, "warning: loader path of the test dependencies:", err)
 		return nil
 	}
 	return build.LinkPrefixes(resolved)
+}
+
+// testDeps resolves the test's dependencies — the recipe's runtime ones and
+// test.dependencies — for the {{deps.…}} tokens AND the loader path, so the two
+// can never disagree about where a dependency is. It asks req.ResolveDep and the
+// run's Built map when the factory supplied them, which sees what this run
+// staged; a standalone `zpkb test` asks the registry seam resolveTestDep.
+func testDeps(req testRequest, ver string) ([]moustache.Token, []moustache.Dep, error) {
+	resolve := resolveTestDep
+	if req.ResolveDep != nil {
+		resolve = req.ResolveDep
+	}
+	return build.DepTokensBuilt(req.Recipe.Dependencies, testDepMap(req.Recipe.Test), req.Target, config.ZpkgDir(), resolve, ver, req.Built)
 }
 
 // writeShims is a seam: the shims are symlinks, and the only way they fail to
