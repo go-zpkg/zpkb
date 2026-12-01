@@ -778,7 +778,12 @@ func TestProvisionerRetriesATransientRegistryErrorOnly(t *testing.T) {
 	t.Setenv("ZPKX_SEEDED", "oci://seed")
 	var slept []int
 	old := seedBackoff
-	seedBackoff = func(a int) { slept = append(slept, a) }
+	seedBackoff = func(a int) {
+		slept = append(slept, a)
+		if len(slept) > 10 {
+			t.Fatal("the retry is not bounded")
+		}
+	}
 	defer func() { seedBackoff = old }()
 	const timeout = `echo 'zpkx: resolve gnu.org/texinfo v7.3.0: Get "https://ghcr.io/v2/x": net/http: timeout awaiting response headers' >&2; exit 1`
 	for name, c := range map[string]struct {
@@ -789,6 +794,9 @@ func TestProvisionerRetriesATransientRegistryErrorOnly(t *testing.T) {
 		"one timeout, then fine": {func(n string) string {
 			return "echo x >> '" + n + "'\nif [ \"$(wc -l < '" + n + "')\" -lt 2 ]; then " + timeout + "; fi\necho ok\n"
 		}, "", 2},
+		"a success that warned of a timeout is not repeated": {func(n string) string {
+			return "echo x >> '" + n + "'\necho 'zpkx: warning: net/http: timeout awaiting response headers, used the cache' >&2\necho ok\n"
+		}, "", 1},
 		"always a timeout: bounded": {func(n string) string { return "echo x >> '" + n + "'\n" + timeout + "\n" }, "net/http: timeout awaiting response headers", seedProvisionAttempts},
 		"a refusal is not retried": {func(n string) string {
 			return "echo x >> '" + n + "'\necho 'zpkx: a seed is in force: refused' >&2\nexit 2\n"
