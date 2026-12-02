@@ -855,9 +855,12 @@ func TestProvisionerDoesNotWaitForADescendantHoldingStderr(t *testing.T) {
 	}
 	defer p.Close()
 	start := time.Now()
-	p.Provision([]string{"a"})
+	_, err = p.Provision([]string{"a"})
 	if d := time.Since(start); d > 3*time.Second {
 		t.Errorf("Provision waited %v for a descendant holding stderr", d)
+	}
+	if err != nil {
+		t.Errorf("Provision failed although zpkx exited 0: %v", err)
 	}
 }
 
