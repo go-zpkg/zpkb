@@ -208,7 +208,13 @@ func (p *seedProvisioner) Provision(specs []string) (string, error) {
 const seedProvisionAttempts = 3
 
 // seedBackoff waits between two attempts; a seam so tests do not sleep.
-var seedBackoff = func(attempt int) { time.Sleep(time.Duration(attempt) * 5 * time.Second) }
+var seedBackoff = sleepBackoff
+
+// seedSleep is the clock of sleepBackoff.
+var seedSleep = time.Sleep
+
+// sleepBackoff waits 5 s after the first failed attempt, 10 s after the second.
+func sleepBackoff(attempt int) { seedSleep(time.Duration(attempt) * 5 * time.Second) }
 
 // transientRegistryErrors are the texts of zpkx's stderr that name a failure of
 // the NETWORK or of the registry's availability, never of the request: a retry

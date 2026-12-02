@@ -840,3 +840,15 @@ func TestStderrTailKeepsTheLastBytes(t *testing.T) {
 func init() {
 	seedBackoff = func(int) { panic("seedBackoff: a retry nobody asked for") }
 }
+
+func TestSleepBackoffWaitsFiveSecondsPerAttempt(t *testing.T) {
+	var got []time.Duration
+	old := seedSleep
+	seedSleep = func(d time.Duration) { got = append(got, d) }
+	defer func() { seedSleep = old }()
+	sleepBackoff(1)
+	sleepBackoff(2)
+	if len(got) != 2 || got[0] != 5*time.Second || got[1] != 10*time.Second {
+		t.Errorf("waits = %v, want [5s 10s]", got)
+	}
+}
