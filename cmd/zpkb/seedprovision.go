@@ -188,10 +188,9 @@ func (p *seedProvisioner) Provision(specs []string) (string, error) {
 	for attempt := 1; ; attempt++ {
 		var tail string
 		env, tail, err = p.provisionOnce(specs)
-		if err == nil {
-			return env, nil
-		}
-		if attempt >= seedProvisionAttempts || !transientRegistryError(lastLine(tail)) {
+		// tail is empty unless zpkx itself failed, so a success or a refusal of
+		// zpkb's own is never taken for a transient registry error.
+		if err == nil || attempt >= seedProvisionAttempts || !transientRegistryError(lastLine(tail)) {
 			// "exit status 1" alone hides WHY: carry zpkx's last words.
 			if last := lastLine(tail); last != "" {
 				err = fmt.Errorf("%w: zpkx said: %s", err, last)
