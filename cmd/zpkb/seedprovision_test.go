@@ -834,3 +834,9 @@ func TestStderrTailKeepsTheLastBytes(t *testing.T) {
 		t.Errorf("tail = %q, want cdef", w.b)
 	}
 }
+
+// No test but the retry test may reach the backoff: a provisioner that retries
+// where it should not fails at once here instead of sleeping.
+func init() {
+	seedBackoff = func(int) { panic("seedBackoff: a retry nobody asked for") }
+}
