@@ -769,3 +769,121 @@ func TestPlanVersionsResolveFromThePinnedSeedRegistryOnly(t *testing.T) {
 		t.Errorf("a non-pinned seed registry resolved (err=%v, called=%v)", err, called)
 	}
 }
+
+// 2026-12-01: ONE `net/http: timeout awaiting response headers` from ghcr.io, in
+// the seed-e2e job, turned main red, and the error the build printed was
+// "exit status 1". A transient registry failure is retried a bounded number of
+// times, a refusal never, and the final error says what zpkx said.
+func TestProvisionerRetriesATransientRegistryErrorOnly(t *testing.T) {
+	t.Setenv("ZPKX_SEEDED", "oci://seed")
+	var slept []int
+	old := seedBackoff
+	seedBackoff = func(a int) {
+		slept = append(slept, a)
+		if len(slept) > 10 {
+			t.Fatal("the retry is not bounded")
+		}
+	}
+	defer func() { seedBackoff = old }()
+	const timeout = `echo 'zpkx: resolve gnu.org/texinfo v7.3.0: Get "https://ghcr.io/v2/x": net/http: timeout awaiting response headers' >&2; exit 1`
+	for name, c := range map[string]struct {
+		script    func(count string) string
+		wantErr   string
+		wantCalls int
+	}{
+		"one timeout, then fine": {func(n string) string {
+			return "echo x >> '" + n + "'\nif [ \"$(wc -l < '" + n + "')\" -lt 2 ]; then " + timeout + "; fi\necho ok\n"
+		}, "", 2},
+		"a success that warned of a timeout is not repeated": {func(n string) string {
+			return "echo x >> '" + n + "'\necho 'zpkx: warning: net/http: timeout awaiting response headers, used the cache' >&2\necho ok\n"
+		}, "", 1},
+		"always a timeout: bounded": {func(n string) string { return "echo x >> '" + n + "'\n" + timeout + "\n" }, "net/http: timeout awaiting response headers", seedProvisionAttempts},
+		"a refusal is not retried": {func(n string) string {
+			return "echo x >> '" + n + "'\necho 'zpkx: a seed is in force: refused' >&2\nexit 2\n"
+		}, "zpkx said: zpkx: a seed is in force: refused", 1},
+	} {
+		slept = nil
+		count := filepath.Join(t.TempDir(), "calls")
+		p, err := newSeedProvisioner(fakeZpkx(t, c.script(count)), "oci://seed", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = p.Provision([]string{"a"})
+		if c.wantErr == "" && err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+		if c.wantErr != "" && (err == nil || !strings.Contains(err.Error(), c.wantErr)) {
+			t.Errorf("%s: error %v, want it to contain %q", name, err, c.wantErr)
+		}
+		b, _ := os.ReadFile(count)
+		if got := strings.Count(string(b), "x"); got != c.wantCalls {
+			t.Errorf("%s: zpkx ran %d times, want %d", name, got, c.wantCalls)
+		}
+		if len(slept) != c.wantCalls-1 {
+			t.Errorf("%s: backed off %d times, want %d", name, len(slept), c.wantCalls-1)
+		}
+		p.Close()
+	}
+}
+
+// A zpkx that EXITED 0 and warned of a timeout, then refused by zpkb's own
+// ledger check, is not a network failure: no retry (the init seam panics on one)
+// and no "zpkx said" pointing at the network.
+func TestProvisionerOwnRefusalIsNotTakenForANetworkError(t *testing.T) {
+	t.Setenv("ZPKX_SEEDED", "oci://seed")
+	p, err := newSeedProvisioner(fakeZpkx(t, "echo 'zpkx: warning: i/o timeout, used the cache' >&2\necho 'not a ledger' >&3\necho ok\n"), "oci://seed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	_, err = p.Provision([]string{"a"})
+	if err == nil {
+		t.Fatal("a ledger that is not one was accepted")
+	}
+	if strings.Contains(err.Error(), "zpkx said") {
+		t.Errorf("zpkb's own refusal was labelled with zpkx's stderr: %v", err)
+	}
+}
+
+// A descendant that keeps zpkx's stderr open must not hold the build: the wait is
+// bounded by drainGrace, as the ledger read is.
+func TestProvisionerDoesNotWaitForADescendantHoldingStderr(t *testing.T) {
+	t.Setenv("ZPKX_SEEDED", "oci://seed")
+	p, err := newSeedProvisioner(fakeZpkx(t, "(sleep 5 >/dev/null 3>&- &)\necho ok\n"), "oci://seed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	start := time.Now()
+	p.Provision([]string{"a"})
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("Provision waited %v for a descendant holding stderr", d)
+	}
+}
+
+func TestStderrTailKeepsTheLastBytes(t *testing.T) {
+	w := stderrTail{n: 4}
+	w.Write([]byte("ab"))
+	w.Write([]byte("cdef"))
+	if string(w.b) != "cdef" {
+		t.Errorf("tail = %q, want cdef", w.b)
+	}
+}
+
+// No test but the retry test may reach the backoff: a provisioner that retries
+// where it should not fails at once here instead of sleeping.
+func init() {
+	seedBackoff = func(int) { panic("seedBackoff: a retry nobody asked for") }
+}
+
+func TestSleepBackoffWaitsFiveSecondsPerAttempt(t *testing.T) {
+	var got []time.Duration
+	old := seedSleep
+	seedSleep = func(d time.Duration) { got = append(got, d) }
+	defer func() { seedSleep = old }()
+	sleepBackoff(1)
+	sleepBackoff(2)
+	if len(got) != 2 || got[0] != 5*time.Second || got[1] != 10*time.Second {
+		t.Errorf("waits = %v, want [5s 10s]", got)
+	}
+}

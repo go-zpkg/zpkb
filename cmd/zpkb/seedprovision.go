@@ -181,6 +181,101 @@ func (p *seedProvisioner) Provision(specs []string) (string, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.calls++
+	var (
+		env string
+		err error
+	)
+	for attempt := 1; ; attempt++ {
+		var tail string
+		env, tail, err = p.provisionOnce(specs)
+		// tail is empty unless zpkx itself failed, so a success or a refusal of
+		// zpkb's own is never taken for a transient registry error.
+		if err == nil || attempt >= seedProvisionAttempts || !transientRegistryError(lastLine(tail)) {
+			// "exit status 1" alone hides WHY: carry zpkx's last words.
+			if last := lastLine(tail); last != "" {
+				err = fmt.Errorf("%w: zpkx said: %s", err, last)
+			}
+			return env, err
+		}
+		fmt.Fprintf(os.Stderr, "zpkb: seed provisioning: attempt %d of %d failed on a transient registry error, retrying: %v\n", attempt, seedProvisionAttempts, err)
+		seedBackoff(attempt)
+	}
+}
+
+// seedProvisionAttempts bounds how many times one closure is asked of zpkx when
+// the seed registry answers with a transient error.
+const seedProvisionAttempts = 3
+
+// seedBackoff waits between two attempts; a seam so tests do not sleep.
+var seedBackoff = sleepBackoff
+
+// seedSleep is the clock of sleepBackoff.
+var seedSleep = time.Sleep
+
+// sleepBackoff waits 5 s after the first failed attempt, 10 s after the second.
+func sleepBackoff(attempt int) { seedSleep(time.Duration(attempt) * 5 * time.Second) }
+
+// transientRegistryErrors are the texts of zpkx's stderr that name a failure of
+// the NETWORK or of the registry's availability, never of the request: a retry
+// can change them. 2026-12-01: a lone `net/http: timeout awaiting response
+// headers` from ghcr.io turned main red (zpkb#583 was innocent).
+var transientRegistryErrors = []string{
+	"timeout awaiting response headers",
+	"Client.Timeout exceeded",
+	"TLS handshake timeout",
+	"i/o timeout",
+	"connection reset by peer",
+	"unexpected EOF",
+	"server closed idle connection",
+	"429 Too Many Requests",
+	"toomanyrequests",
+	"502 Bad Gateway",
+	"503 Service Unavailable",
+	"504 Gateway Timeout",
+}
+
+// transientRegistryError reports whether a failed zpkx call's stderr names one of them.
+func transientRegistryError(stderr string) bool {
+	for _, m := range transientRegistryErrors {
+		if strings.Contains(stderr, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// stderrTail keeps the last n bytes written to it.
+type stderrTail struct {
+	b []byte
+	n int
+}
+
+func (t *stderrTail) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > t.n {
+		t.b = t.b[len(t.b)-t.n:]
+	}
+	return len(p), nil
+}
+
+// provisionOnce is one zpkx call; it also returns the tail of zpkx's stderr, which
+// the caller reads to tell a transient failure from a refusal.
+func (p *seedProvisioner) provisionOnce(specs []string) (string, string, error) {
+	tail := stderrTail{n: 4096}
+	env, err := p.callZpkx(specs, &tail)
+	return env, string(tail.b), err
+}
+
+// consoleWriter sends to zpkb's own stderr and never fails: a broken console
+// must not fail a zpkx call that succeeded.
+type consoleWriter struct{}
+
+func (consoleWriter) Write(p []byte) (int, error) { os.Stderr.Write(p); return len(p), nil }
+
+// callZpkx runs zpkx once. errTail keeps zpkx's stderr ONLY when zpkx itself
+// failed: zpkb's own refusals (a ledger that does not parse or cross-check) are
+// not zpkx's words and must never be taken for a transient network error.
+func (p *seedProvisioner) callZpkx(specs []string, errTail *stderrTail) (string, error) {
 	if err := seedPipe(); err != nil {
 		return "", err
 	}
@@ -204,12 +299,20 @@ func (p *seedProvisioner) Provision(specs []string) (string, error) {
 	cmd.Env = append(envWithout(os.Environ(), "ZPKX_SEEDED"), "CLICOLOR_FORCE=1")
 	var out bytes.Buffer
 	cmd.Stdout = &limitWriter{w: &out, n: maxProvisionEnv}
-	cmd.Stderr = os.Stderr
+	cmd.Stderr = io.MultiWriter(consoleWriter{}, errTail)
+	// A descendant may keep stdout/stderr open after zpkx exits: bound the wait.
+	cmd.WaitDelay = drainGrace
 	cmd.Stdin = nil
 	cmd.ExtraFiles = []*os.File{pw}
 	got := make(chan ledgerRead, 1)
 	go func() { b, err := drainLedger(pr); got <- ledgerRead{b, err} }()
 	err = cmd.Run()
+	if errors.Is(err, exec.ErrWaitDelay) {
+		err = nil // zpkx exited 0; only a descendant still held a pipe
+	}
+	if err == nil {
+		errTail.b = nil // zpkx did not fail: what follows is zpkb's own verdict
+	}
 	pw.Close()
 	// A descendant may still hold the write end: what the call wrote is already
 	// in the pipe, so stop reading after a short grace instead of waiting for EOF.
