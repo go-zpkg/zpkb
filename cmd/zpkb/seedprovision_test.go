@@ -826,6 +826,41 @@ func TestProvisionerRetriesATransientRegistryErrorOnly(t *testing.T) {
 	}
 }
 
+// A zpkx that EXITED 0 and warned of a timeout, then refused by zpkb's own
+// ledger check, is not a network failure: no retry (the init seam panics on one)
+// and no "zpkx said" pointing at the network.
+func TestProvisionerOwnRefusalIsNotTakenForANetworkError(t *testing.T) {
+	t.Setenv("ZPKX_SEEDED", "oci://seed")
+	p, err := newSeedProvisioner(fakeZpkx(t, "echo 'zpkx: warning: i/o timeout, used the cache' >&2\necho 'not a ledger' >&3\necho ok\n"), "oci://seed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	_, err = p.Provision([]string{"a"})
+	if err == nil {
+		t.Fatal("a ledger that is not one was accepted")
+	}
+	if strings.Contains(err.Error(), "zpkx said") {
+		t.Errorf("zpkb's own refusal was labelled with zpkx's stderr: %v", err)
+	}
+}
+
+// A descendant that keeps zpkx's stderr open must not hold the build: the wait is
+// bounded by drainGrace, as the ledger read is.
+func TestProvisionerDoesNotWaitForADescendantHoldingStderr(t *testing.T) {
+	t.Setenv("ZPKX_SEEDED", "oci://seed")
+	p, err := newSeedProvisioner(fakeZpkx(t, "(sleep 5 >/dev/null 3>&- &)\necho ok\n"), "oci://seed", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+	start := time.Now()
+	p.Provision([]string{"a"})
+	if d := time.Since(start); d > 3*time.Second {
+		t.Errorf("Provision waited %v for a descendant holding stderr", d)
+	}
+}
+
 func TestStderrTailKeepsTheLastBytes(t *testing.T) {
 	w := stderrTail{n: 4}
 	w.Write([]byte("ab"))
