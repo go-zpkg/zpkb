@@ -24,7 +24,6 @@ import (
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/overrides"
 	"github.com/go-zpkg/zpkb/pantry"
-	"github.com/go-zpkg/zpkb/recipefile"
 	"github.com/go-zpkg/zpkb/target"
 	"github.com/go-zpkg/zpkb/versions"
 )
@@ -189,7 +188,8 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 	glibc := fs.String("glibc", "", "build and publish the whole closure against this exact glibc, e.g. 2.27.0 (implies --libc=zpkx)")
 	bootstrap := fs.Bool("bootstrap", false, "FIRST FILL ONLY on an architecture no registry has: build without the base toolchain in the environment, taking those tools from the host. The base toolchain is a cycle with no entry point (see build.BootstrapToolDeps), so without this nothing can be built first. Artifacts made this way were driven by unpinned host tools: publish them to a throwaway registry, use them to stage the sovereign rootfs, and rebuild everything inside it")
 	advisories := fs.String("advisories", envOr("ADVISORIES_DIR", ""), "advisory tree (`<dir>/<project>/advisories.yaml`) to attach as an OpenVEX document beside each artifact's SBOM and provenance, so a rebuild carries the finding that justified it. Validated ONCE before anything is built")
-	jobs := fs.Int("jobs", envInt("JOBS"), "parallelism handed to each recipe build (`hw.concurrency`); 0 = one per CPU. Lower it when the target is emulated.")
+	jobs := fs.Int("jobs", envInt("JOBS"), "the TOTAL parallelism (`hw.concurrency`, make -j) shared by the builds running at once; 0 = one per CPU. With --parallel 1 it is each build's. Lower it when the target is emulated.")
+	parallel := fs.Int("parallel", envInt("PARALLEL"), "build up to N INDEPENDENT packages at once (a package starts when everything it depends on in this run is done), splitting the --jobs budget between them so cores are never oversubscribed. 0 = min(4, jobs); 1 = one at a time, as before. A package whose dependency failed is not attempted and counts as failed (stage `dependency`); output, failures.txt, tests.txt and the stage plan stay in list order. Always 1 under --mirror-from, --test-only and --seed-ledger")
 	pinToDependents := fs.Bool("pin-to-dependents", envBool("PIN_TO_DEPENDENTS"), "hold a REQUESTED project to the constraints its dependents place on it, as a closure-only one already is. For a SEED, where every project is named and none would otherwise be held to anything: gnu.org/glibc asks for gnu.org/gcc 14 and a seed naming gcc built 16.2.0. OFF by default, because naming a project is how you say \"this version, whatever else wants\" — a repair run must not be talked out of it. An explicit project@constraint still wins. It only sees the dependents IN THIS RUN: a batch that does not reach gnu.org/glibc never learns glibc asks gcc for 14, so for a partial seed use `bk closure --build --pins` over the whole order file and pass the words")
 	keepBuildTrees := fs.Bool("keep-build-trees", envBool("KEEP_BUILD_TREES"), "leave each PUBLISHED build tree on disk. By default a tree is removed once its artifact is published, because a run of seventy-six keeps all seventy-six otherwise and the s390x seed filled its disk on the fifty-seventh. A FAILED build's tree is always kept: it is the only copy of what went wrong")
 	force := fs.Bool("force", envBool("FORCE"), "rebuild and republish even when the artifact is already in the registry — the projects you REQUESTED only, never the dependency closure behind them")
@@ -211,6 +211,10 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 	}
 	if *platform == "" {
 		fmt.Fprintln(stderr, "usage: zpkb factory --platform os/arch [--recipes \"p1 p2\"] [--pantry dir] [--to oci://…]")
+		return 2
+	}
+	if *parallel < 0 {
+		fmt.Fprintf(stderr, "factory: bad --parallel %d (want 0 for the default, or a count)\n", *parallel)
 		return 2
 	}
 	if err := checkSeedFlags(*seedLedger, os.Getenv("ZPKX_SEEDED"), *stageOnly, *mirrorFrom); err != nil {
@@ -434,8 +438,9 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 	// moved, whether or not anything needed that.
 	list := want
 	var demands map[string][]string
+	var read map[string][]*pantry.Recipe // what the walk read, for the scheduler's edges
 	if !*noClosure {
-		list, demands, _ = closureOf(logicalSet, *overlayDir, *pantryDir, tgt, want, func(s string) { fmt.Fprintln(stderr, s) })
+		list, demands, read = closureOf(logicalSet, *overlayDir, *pantryDir, tgt, want, func(s string) { fmt.Fprintln(stderr, s) })
 	}
 	if *mirrorFrom != "" {
 		// Mirroring needs no recipe (no build, and the versions come from the
@@ -558,57 +563,17 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "mirror: copying artifacts from %s (no build)\n", f.mirror)
 	}
 
-	for _, proj := range list {
-		if f.mirror != "" {
-			vers, err := f.mirrorVersionsFor(proj, requested[proj], *maxVersions)
-			if err != nil {
-				f.fail(proj, "", "versions", err)
-				continue
-			}
-			for _, v := range vers {
-				f.mirrorOne(proj, v)
-			}
-			continue
-		}
-		rec, recDir, err := recipefile.LoadBuildRecipe(logicalSet, *overlayDir, *pantryDir, proj)
-		switch {
-		case errors.Is(err, recipefile.ErrNoRecipe):
-			// A pantry need not be complete: the closure walk names projects
-			// that resolve from upstream and have no recipe here.
-			fmt.Fprintf(stdout, "SKIP %s (no recipe)\n", proj)
-			continue
-		case err != nil:
-			// A recipe that exists and does not parse is a failure worth
-			// recording, not a gap worth skipping.
-			f.fail(proj, "", "recipe", err)
-			continue
-		}
-		// `platforms:` was parsed and consulted by nobody, so a darwin run
-		// attempted every linux-only recipe and collected the failures. Of the
-		// 81 recipes whose platforms: excludes darwin, seven do have a darwin
-		// artifact and all seven are MIRRORS — this factory has never built one,
-		// so nothing that could succeed is being dropped here.
-		if !pantry.Supports(rec, tgt.Platform, tgt.Arch) {
-			fmt.Fprintf(stdout, "SKIP %s (recipe does not target %s)\n", proj, *platform)
-			f.skipped++
-			continue
-		}
-		vers, err := f.versionsToVisit(rec, proj, requested[proj], *maxVersions)
-		if err != nil {
-			// In --test-only a version we cannot name is a test that never
-			// ran, not a build that failed: nothing was going to be built.
-			if f.testOnly {
-				f.recordTest(testNotRun, proj, "", err)
-				continue
-			}
-			f.fail(proj, "", "versions", err)
-			continue
-		}
-		runner.RecipeDir = recDir
-		for _, v := range vers {
-			f.buildOne(rec, proj, v)
-		}
+	// Mirroring, testing a registry and building under a seed stay one package
+	// at a time: a seed swaps the artifact package's registry for the length of
+	// a version lookup (a process-wide setting), and the other two were never
+	// measured to be worth the risk.
+	par := factoryParallel(*parallel, factoryBudget(*jobs))
+	if f.mirror != "" || f.testOnly || f.seeded {
+		par = 1
 	}
+	f.runProjects(list, listEdges(list, read, tgt), projectEnv{
+		logical: logicalSet, overlayDir: *overlayDir, pantryDir: *pantryDir, maxVersions: *maxVersions,
+	}, par, factoryBudget(*jobs))
 
 	if f.stage != nil {
 		if *seedLedger != "" && len(f.stage.Artifacts) > 0 {

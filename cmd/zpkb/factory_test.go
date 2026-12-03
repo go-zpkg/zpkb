@@ -61,6 +61,7 @@ type factoryHarness struct {
 	checked   []string // "project@tag" the publish-check was asked about
 	built     []string // "project@constraint"
 	out, errb bytes.Buffer
+	mu        sync.Mutex // the stubs below run on concurrent package tasks
 }
 
 // newFactoryHarness wires safe defaults: nothing is published yet, every build
@@ -87,6 +88,8 @@ func newFactoryHarness(t *testing.T) *factoryHarness {
 	}
 
 	factoryHasPlatform = func(_, project, tag, _, _ string) (bool, error) {
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		h.checked = append(h.checked, project+"@"+tag)
 		return false, nil
 	}
@@ -108,7 +111,9 @@ func newFactoryHarness(t *testing.T) *factoryHarness {
 		}, nil
 	}
 	factoryBuild = func(_ *build.Runner, p build.Plan, _ *pantry.Recipe, project string, _, _ target.Target, out string) (build.Result, error) {
+		h.mu.Lock()
 		h.built = append(h.built, project+"@="+p.Version)
+		h.mu.Unlock()
 		return build.Result{
 			Version: p.Version, Concrete: p.Concrete, SpecHash: p.SpecHash,
 			ArtifactPath: filepath.Join(out, project, "v"+p.Version+".tar.gz"),
@@ -116,6 +121,8 @@ func newFactoryHarness(t *testing.T) *factoryHarness {
 	}
 	factoryPublish = func(o publishOptions) (string, ocispec.Descriptor, error) {
 		tag := buildTag(o.Project, o.Version, o.Glibc, o.Concrete)
+		h.mu.Lock()
+		defer h.mu.Unlock()
 		h.published = append(h.published, publishedArtifact{
 			project: o.Project, version: o.Version, tag: tag, osn: o.OS, arch: o.Arch,
 			dist: o.Dist, path: o.Path, glibc: o.Glibc, signed: o.Key != nil, when: o.Time,
@@ -169,6 +176,10 @@ func specTag(project, version string) string {
 // the next test written without it is the one that escapes.
 func (h *factoryHarness) args(extra ...string) []string {
 	return append([]string{
+		// One package at a time: the suite's assertions are about ORDER (deps
+		// first, who was asked what), and the parallel factory has its own tests
+		// (factorypar_test.go), which say --parallel themselves.
+		"--parallel", "1",
 		"--platform", "linux/x86-64",
 		"--recipe-dir", h.pantry,
 		"--overrides", "",
@@ -527,11 +538,13 @@ func TestRunFactoryFailureStages(t *testing.T) {
 		if code := h.run(t, "--recipes", "app.org", "--max-versions", "1"); code != 0 {
 			t.Fatalf("code = %d", code)
 		}
-		if got := h.failuresFile(t); got != "lib.org latest versions\n" {
+		// A package whose dependency failed is not attempted (it would be
+		// built against nothing) and is counted as failed, stage "dependency".
+		if got := h.failuresFile(t); got != "lib.org latest versions\napp.org latest dependency\n" {
 			t.Fatalf("failures.txt = %q", got)
 		}
-		if got := strings.Join(h.built, " "); got != "app.org@=2.0" {
-			t.Fatalf("a failed dep must not stop the rest: built = %q", got)
+		if got := strings.Join(h.built, " "); got != "" {
+			t.Fatalf("a dependent of a failed dep must not be built: built = %q", got)
 		}
 	})
 
