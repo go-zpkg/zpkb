@@ -45,7 +45,17 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	dryRun := fs.Bool("dry-run", false, "resolve the toolchain closure for --platform, print it, and stage nothing")
 	seedFrom := fs.String("seed-from", "", "install the toolchain from this registry as a SEED: its signatures are verified, each artifact is recorded in --seed-ledger, and it is a build environment only — never a dependency source, never published. The rootfs of a bootstrap pass")
 	seedLedger := fs.String("seed-ledger", "", "append each seed artifact installed to this ledger file (needs --seed-from)")
+	pass1Flag := fs.String("pass1-ledger-sha256", "", "this rootfs is made of the outputs of a seed pass whose ledger has this digest (sha256:<hex>): ALSO stage the exact seed glibc that pass's provenance names, at its real hashed path, so the loader its binaries carry as PT_INTERP exists. Build environment only: marked as a seed prefix, never a dependency, never published, and the closure's glibc stays the one a build links against")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	pass1, err := normalizePass1Ledger(*pass1Flag)
+	if err != nil {
+		fmt.Fprintln(stderr, "builder:", err)
+		return 2
+	}
+	if pass1 != "" && *seedFrom != "" {
+		fmt.Fprintln(stderr, "builder: --pass1-ledger-sha256 (this rootfs consumes a seed pass) and --seed-from (this rootfs IS a seed) are different passes; give one")
 		return 2
 	}
 	if *seedLedger != "" && *seedFrom == "" {
@@ -61,7 +71,7 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	// away for whoever wants only the census.
 	*requireSonames = requireSonamesFor(fs, *seedFrom != "", *requireSonames)
 	if *seedFrom == "" {
-		return runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
+		return runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, pass1, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
 	}
 	if *dist != "" {
 		// --dist would replace the seed as the registry the toolchain is read
@@ -77,7 +87,7 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	}()
 	code := 0
 	if err := artifact.WithSeedSource(*seedFrom, func() error {
-		code = runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
+		code = runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, pass1, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
 		return nil
 	}); err != nil {
 		fmt.Fprintln(stderr, "builder: seed:", err)
@@ -97,7 +107,7 @@ func requireSonamesFor(fs *flag.FlagSet, seeded, given bool) bool {
 
 // runBuilderWith is runBuilder after its flags are read, so a seed pass can run
 // it inside artifact.WithSeedSource.
-func runBuilderWith(out, platform, toolchain, bkBin, zpkxBin, dist, overlay string, microvm, container, dryRun, requireSonames bool, stdout, stderr io.Writer) int {
+func runBuilderWith(out, platform, toolchain, bkBin, zpkxBin, dist, overlay, pass1Ledger string, microvm, container, dryRun, requireSonames bool, stdout, stderr io.Writer) int {
 	if out == "" && !dryRun {
 		fmt.Fprintln(stderr, "usage: zpkb builder --out <dir> [--platform linux/aarch64] [--toolchain file]")
 		return 2
@@ -142,6 +152,7 @@ func runBuilderWith(out, platform, toolchain, bkBin, zpkxBin, dist, overlay stri
 		Container: container,
 
 		RequireSonames: requireSonames,
+		Pass1Ledger:    pass1Ledger,
 		Carry:          carrySeed,
 		Overlay:        artifact.PantryOverlay,
 		Dist:           strings.Join(append([]string{artifact.DistBase}, artifact.DistExtra...), " "),
@@ -436,6 +447,10 @@ type stageOptions struct {
 	Overlay string
 	Dist    string
 	Log     func(string)
+	// Pass1Ledger is the digest (hex) of the seed ledger of the pass whose
+	// outputs this rootfs is made of. When set, the seed's glibc that ledger
+	// names is staged beside the closure's (seedglibc.go).
+	Pass1Ledger string
 }
 
 // stageBuilder materialises the rootfs. Order matters: the closure has to be
@@ -549,10 +564,22 @@ func stageBuilder(o stageOptions) error {
 	// Not opt-in: a stub whose target is absent, or whose loader is, is a tool
 	// that exits 127 in the middle of a build (seed pass 1g, gzip, log line
 	// 20866), and no caller wants to stage one.
-	stubReport, badStubs := auditStubTargets(o.Root)
-	o.Log(stubReport)
-	if badStubs > 0 {
-		return fmt.Errorf("stub targets: %d stub(s) in /usr/bin exec a file that cannot start (listed above); the closure installed a stub without the file, or without its loader", badStubs)
+	//
+	// With a pass-1 ledger the audit runs AFTER the seed's glibc is staged (below):
+	// the first pass's binaries name its loader, so before then every one of them
+	// would be reported, correctly, as unable to start.
+	auditStubs := func() error {
+		stubReport, badStubs := auditStubTargets(o.Root)
+		o.Log(stubReport)
+		if badStubs > 0 {
+			return fmt.Errorf("stub targets: %d stub(s) in /usr/bin exec a file that cannot start (listed above); the closure installed a stub without the file, or without its loader", badStubs)
+		}
+		return nil
+	}
+	if o.Pass1Ledger == "" {
+		if err := auditStubs(); err != nil {
+			return err
+		}
 	}
 
 	// A build writes: give it the directories every toolchain assumes exist.
@@ -610,6 +637,18 @@ func stageBuilder(o stageOptions) error {
 			return fmt.Errorf("write /etc/ld.so.conf: %w", err)
 		}
 		o.Log(fmt.Sprintf("builder: /etc/ld.so.conf written — %d library director(ies)", n))
+	}
+	if o.Pass1Ledger != "" {
+		// LAST, so the census, the library linking and ld.so.conf above never see
+		// a second glibc (seedglibc.go).
+		seedPrefix, err := stageSeedGlibc(o, zpkgDir, closure)
+		if err != nil {
+			return fmt.Errorf("seed glibc: %w", err)
+		}
+		o.Log(fmt.Sprintf("builder: seed glibc staged at %s — a build environment only, never a dependency, never published", guestPath(seedPrefix, zpkgDir)))
+		if err := auditStubs(); err != nil {
+			return err
+		}
 	}
 	return nil
 }

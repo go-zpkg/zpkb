@@ -28,12 +28,21 @@ import (
 // caller expects (hex, with or without "sha256:"); a claim for another ledger is
 // a refusal, so one pass cannot be fed the artifacts of another.
 func authenticatedSeed(digest string, payloads [][]byte, refs []artifact.Referrer, want string) (string, error) {
+	seed, _, err := authenticatedSeedProvenance(digest, payloads, refs, want)
+	return seed, err
+}
+
+// authenticatedSeedProvenance is authenticatedSeed that also returns the
+// provenance bytes the signature names, so a caller can read the seed's
+// materials from a document the signature covers and not from a referrer that
+// merely sits beside the artifact.
+func authenticatedSeedProvenance(digest string, payloads [][]byte, refs []artifact.Referrer, want string) (string, []byte, error) {
 	if len(payloads) == 0 {
-		return "", errors.New("no signature vouches for this artifact")
+		return "", nil, errors.New("no signature vouches for this artifact")
 	}
 	sub := strings.TrimPrefix(digest, "sha256:")
 	if sub == "" {
-		return "", errors.New("the artifact digest is unknown")
+		return "", nil, errors.New("the artifact digest is unknown")
 	}
 	want = strings.TrimPrefix(want, "sha256:")
 	var prov [][]byte
@@ -43,7 +52,7 @@ func authenticatedSeed(digest string, payloads [][]byte, refs []artifact.Referre
 		}
 	}
 	if len(prov) == 0 {
-		return "", errNoProvenance
+		return "", nil, errNoProvenance
 	}
 	var first error
 	note := func(err error) {
@@ -80,11 +89,26 @@ func authenticatedSeed(digest string, payloads [][]byte, refs []artifact.Referre
 				note(err)
 				continue
 			}
-			return c.Seed, nil
+			return c.Seed, raw, nil
 		}
 		note(errors.New("no provenance referrer matches the one the signature names"))
 	}
-	return "", first
+	return "", nil, first
+}
+
+// seedProvenance is the pass-1 provenance a signature names for an artifact,
+// with the ledger digest the signature claims. Same trust as verifiedSeedArtifact
+// (it is the same read); the provenance bytes are what it adds.
+var seedProvenance = func(dist, project, tag, osn, arch, want string) (ledger, digest string, prov []byte, err error) {
+	digest, payloads, refs, err := sourceVerified(dist, project, tag, osn, arch)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("cannot read or authenticate the source provenance from %s: %w", dist, err)
+	}
+	ledger, prov, err = authenticatedSeedProvenance(digest, payloads, refs, want)
+	if err != nil {
+		return "", "", nil, err
+	}
+	return ledger, digest, prov, nil
 }
 
 // verifiedSeed is the one reading of an artifact's seed that a gate may use.

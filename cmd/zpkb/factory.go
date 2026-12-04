@@ -981,6 +981,12 @@ func (f *factory) buildOne(rec *pantry.Recipe, proj, ver string) {
 		f.fail(proj, res.Version, "seed", err)
 		return
 	}
+	// ⛔ Nix's disallowedRequisites: an unseeded output that names a seed path
+	// (its loader or library path) is refused before it is staged or pushed.
+	if err := f.refuseSeedRefs(res.Install); err != nil {
+		f.fail(proj, res.Version, "seed-reference", err)
+		return
+	}
 	if f.rebuild {
 		n, rerr := nextRebuild(proj, res.Version, f.osn, f.arch)
 		if rerr != nil {
