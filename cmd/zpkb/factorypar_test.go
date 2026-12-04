@@ -30,6 +30,25 @@ func TestOutGateHoldsThenStreams(t *testing.T) {
 	}
 }
 
+type countingWriter struct{ writes []string }
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	c.writes = append(c.writes, string(p))
+	return len(p), nil
+}
+
+func TestOutGateOpenIsOneFlush(t *testing.T) {
+	w := &countingWriter{}
+	g := &outGate{w: w}
+	g.Write([]byte("x"))
+	g.open()
+	g.open()
+	g.open()
+	if !reflect.DeepEqual(w.writes, []string{"x"}) {
+		t.Fatalf("underlying writes = %q, want exactly one flush", w.writes)
+	}
+}
+
 func TestForkIsolatesAndPublishesBuilt(t *testing.T) {
 	r := &build.Runner{Concurrency: 7}
 	f := &factory{runner: r, stage: &stagePlan{Dist: "d", Artifacts: []stageEntry{{Project: "old"}}}, testCounts: map[testState]int{}}
