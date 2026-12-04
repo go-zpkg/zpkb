@@ -259,10 +259,10 @@ func listEdges(list []string, read map[string][]*pantry.Recipe, tgt target.Targe
 				g.hard[i] = append(g.hard[i], j)
 			}
 		}
-		if !ambient[p] {
-			for name := range ambient {
-				add(name)
-			}
+		// A toolchain project's own environment holds the other members too
+		// (only itself is left out), so it waits for the earlier ones.
+		for name := range ambient {
+			add(name)
 		}
 		recs, ok := read[p]
 		if !ok && i > 0 {

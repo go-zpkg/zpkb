@@ -161,16 +161,16 @@ func TestListEdgesAddsTheAmbientToolchain(t *testing.T) {
 	for _, p := range list {
 		read[p] = nil
 	}
-	// Ambient: every project that is not itself part of it waits for the base
-	// toolchain members listed before it. (make is one; autoconf comes later.)
+	// Every project waits for the base toolchain members listed before it,
+	// toolchain members included: their own environment holds the others.
 	plain := listEdges(list, read, tgt, false)
-	if want := [][]int{nil, {0}, {0}, nil, {0, 3}}; !reflect.DeepEqual(plain.hard, want) {
+	if want := [][]int{nil, {0}, {0}, {0}, {0, 3}}; !reflect.DeepEqual(plain.hard, want) {
 		t.Fatalf("hard = %v, want %v", plain.hard, want)
 	}
 	// With --libc=zpkx glibc is ambient too: later projects wait for it, and
-	// glibc itself (not a base member, but ambient) waits for nothing of its own.
+	// it waits for the toolchain members before it.
 	zpkx := listEdges(list, read, tgt, true)
-	if want := [][]int{nil, {0}, nil, nil, {0, 2, 3}}; !reflect.DeepEqual(zpkx.hard, want) {
+	if want := [][]int{nil, {0}, {0}, {0, 2}, {0, 2, 3}}; !reflect.DeepEqual(zpkx.hard, want) {
 		t.Fatalf("zpkx hard = %v, want %v", zpkx.hard, want)
 	}
 }
