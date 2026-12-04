@@ -228,10 +228,11 @@ func reportRootGaps(roots map[string]string, osn, arch string, stdout io.Writer)
 // that says the loader is not there.
 //
 // "Not found" is a fact about the LOOKUP as much as about the tree, and the
-// two readings send a person to different places. FindLoaderFor globs
-// `<dir>/gnu.org/glibc/v*/lib/glibc-*/<name>`; an artifact that puts its loader
-// one directory over satisfies none of it and looks exactly like an artifact
-// that has no loader at all.
+// two readings send a person to different places. FindLoaderFor (artifact
+// v0.104.0) looks in each `<dir>/gnu.org/glibc/v*` for `lib/glibc-*/<name>`
+// (the old seed glibc), then `lib/<name>` (our recipe's glibc) and
+// `lib64/<name>`; an artifact that puts its loader anywhere else satisfies none
+// of it and looks exactly like an artifact that has no loader at all.
 //
 // Measured need: the s390x lane refused with this message AFTER the loader
 // NAME had been fixed (go-zpkg/artifact#105), so the name was right and the
