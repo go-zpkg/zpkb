@@ -272,7 +272,10 @@ func runSched(nodes []schedNode, opt schedOptions, h schedHooks) error {
 // the toolchain every build environment holds; a tool installed with its own
 // runtime closure is not modelled, so concurrency is opt-in.
 func factoryParallel(requested int) int {
-	return max(1, requested)
+	if requested > 0 {
+		return requested
+	}
+	return 1
 }
 
 // factoryBudget is the total number of jobs the run may use: --jobs, or one per
