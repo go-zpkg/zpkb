@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -84,7 +86,14 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 			forbidden = append(forbidden, g)
 		}
 	}
-	hit := func(path string) string {
+	// hit compares a CLEANED path (`//`, `.` and `..` do not hide a prefix); origin,
+	// when not empty, is the directory $ORIGIN stands for.
+	hit := func(path, origin string) string {
+		// An empty path cleans to "." and is under nothing.
+		if origin != "" {
+			path = strings.ReplaceAll(strings.ReplaceAll(path, "${ORIGIN}", origin), "$ORIGIN", origin)
+		}
+		path = filepath.Clean(path)
 		for _, f := range forbidden {
 			if path == f || strings.HasPrefix(path, f+"/") {
 				return f
@@ -97,14 +106,29 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 		if err != nil {
 			return err
 		}
+		rel, _ := filepath.Rel(install, p)
+		// A symlink is not followed (its target is somebody else's file), but WHERE
+		// it points is a reference of this output.
+		if d.Type()&fs.ModeSymlink != 0 {
+			target, lerr := readlink(p)
+			if lerr != nil {
+				return lerr
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(p), target)
+			}
+			if f := hit(target, ""); f != "" {
+				problems = append(problems, fmt.Sprintf("  %s: symlink to %s is under the seed prefix %s", rel, target, f))
+			}
+			return nil
+		}
 		if !d.Type().IsRegular() {
 			return nil
 		}
-		rel, _ := filepath.Rel(install, p)
 		// A file that is not an ELF yields "" and no lists, which name nothing: the
 		// errors are the reader's way of saying so, not a verdict to act on.
 		interp, _ := artifact.ELFInterp(p)
-		if f := hit(interp); f != "" {
+		if f := hit(interp, ""); f != "" {
 			problems = append(problems, fmt.Sprintf("  %s: PT_INTERP %s is under the seed prefix %s", rel, interp, f))
 		}
 		runpath, rpath, _ := artifact.ELFRunpath(p)
@@ -116,11 +140,18 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 				// A value is a colon-separated list, and ELFRunpath hands it back
 				// unsplit: one entry under the seed hides behind the others.
 				for _, entry := range strings.Split(value, ":") {
-					if f := hit(entry); f != "" {
+					if f := hit(entry, filepath.Dir(p)); f != "" {
 						problems = append(problems, fmt.Sprintf("  %s: %s %s is under the seed prefix %s", rel, e.kind, entry, f))
 					}
 				}
 			}
+		}
+		// A file that is not an ELF (libtool, .la, .pc, Config.pm, scripts) names a
+		// seed path as plain text, and what reads it later is a build, not a loader.
+		if f, terr := textNamesSeed(p, forbidden); terr != nil {
+			return terr
+		} else if f != "" {
+			problems = append(problems, fmt.Sprintf("  %s: the text names the seed prefix %s", rel, f))
 		}
 		return nil
 	})
@@ -148,4 +179,52 @@ func (f *factory) refuseSeedRefs(install string) error {
 		return fmt.Errorf("cannot tell which prefixes of %s are seeds: %w", config.ZpkgDir(), err)
 	}
 	return refuseSeedReferences(install, config.ZpkgDir(), prefixes)
+}
+
+// readlink is the seam that lets a test make a link unreadable between the walk
+// seeing it and the gate reading it.
+var readlink = os.Readlink
+
+// textScanLimit bounds what is read of one file to look for a seed path. A file
+// larger than this is read in its first textScanLimit bytes only; the output of a
+// build is not an adversary, and a path that sits past 8 MiB of a text file is
+// not how a libtool archive or a pkg-config file names its prefix.
+const textScanLimit = 8 << 20
+
+// textNamesSeed reports the first forbidden path that appears in a file that is
+// not an ELF. An ELF is judged by its headers (interp, RUNPATH, RPATH), where a
+// byte match would blame a compiler for the search directory it was told about.
+func textNamesSeed(path string, forbidden []string) (string, error) {
+	var buf []byte
+	f, err := os.Open(path)
+	if err == nil {
+		defer f.Close()
+		buf, err = io.ReadAll(io.LimitReader(f, textScanLimit))
+	}
+	if err != nil {
+		return "", err
+	}
+	if bytes.HasPrefix(buf, []byte("\x7fELF")) {
+		return "", nil
+	}
+	for _, p := range forbidden {
+		needle := []byte(p)
+		for off := 0; ; {
+			i := bytes.Index(buf[off:], needle)
+			if i < 0 {
+				break
+			}
+			end := off + i + len(needle)
+			// "…/v2.44.0-hseed" followed by a name character is another prefix.
+			if end >= len(buf) || !isNameByte(buf[end]) {
+				return p, nil
+			}
+			off = end
+		}
+	}
+	return "", nil
+}
+
+func isNameByte(b byte) bool {
+	return b == '.' || b == '_' || b == '-' || b == '+' || b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z'
 }

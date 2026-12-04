@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -58,8 +59,40 @@ func TestRefuseSeedReferences(t *testing.T) {
 		"a sibling whose name merely starts like the seed's": {func(t *testing.T, p string) {
 			writeELFInterp(t, p, guestSeed+"x/lib/ld.so")
 		}, ""},
-		"not an ELF": {func(t *testing.T, p string) {
-			if err := os.WriteFile(p, []byte("#!/bin/sh\n"+guestSeed+"\n"), 0o755); err != nil {
+		"a script that names the seed": {func(t *testing.T, p string) {
+			if err := os.WriteFile(p, []byte("#!/bin/sh\nexec "+guestSeed+"/bin/x\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}, "the text names"},
+		"a text that names a sibling of the seed": {func(t *testing.T, p string) {
+			if err := os.WriteFile(p, []byte("libdir='"+guestSeed+"x/lib'\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		"an ELF whose headers are clean but whose data mentions the seed": {func(t *testing.T, p string) {
+			writeELFInterp(t, p, guestPath(closure, zpkgDir)+"/lib/ld-linux-x86-64.so.2")
+			fh, err := os.OpenFile(p, os.O_APPEND|os.O_WRONLY, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer fh.Close()
+			if _, err := fh.WriteString("\x00search dir " + guestSeed + "/lib\x00"); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		"a text that names the closure": {func(t *testing.T, p string) {
+			if err := os.WriteFile(p, []byte("libdir='"+guestPath(closure, zpkgDir)+"/lib'\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, ""},
+		"interp spelled with // and ..": {func(t *testing.T, p string) {
+			writeELFInterp(t, p, strings.Replace(guestSeed, "/zpkg/", "//zpkg/x/../", 1)+"/lib/ld.so")
+		}, "PT_INTERP"},
+		"runpath through $ORIGIN climbing nowhere near the seed and a dotted seed": {func(t *testing.T, p string) {
+			writeELFRunpath(t, p, "$ORIGIN/../lib:"+guestSeed+"/./lib/../lib", "libc.so.6")
+		}, "RUNPATH"},
+		"not an ELF and not naming anything": {func(t *testing.T, p string) {
+			if err := os.WriteFile(p, []byte("#!/bin/sh\necho hi\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}, ""},
@@ -176,6 +209,69 @@ func TestRefuseSeedReferencesDoesNotFollowSymlinks(t *testing.T) {
 	}
 	if err := refuseSeedReferences(install, zpkgDir, []string{seed}); err != nil {
 		t.Errorf("a symlink was followed: %v", err)
+	}
+}
+
+// A symlink is not followed, but where it points is a reference of the output.
+func TestRefuseSeedReferencesRefusesASymlinkIntoTheSeed(t *testing.T) {
+	zpkgDir, seed, _ := seedRefsStore(t)
+	install := t.TempDir()
+	for name, target := range map[string]string{
+		"abs":      guestPath(seed, zpkgDir) + "/lib/ld.so",
+		"abs-host": seed + "/lib/ld.so",
+	} {
+		if err := os.Symlink(target, filepath.Join(install, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err := refuseSeedReferences(install, zpkgDir, []string{seed})
+	if err == nil || !strings.Contains(err.Error(), "abs: symlink") || !strings.Contains(err.Error(), "abs-host: symlink") {
+		t.Errorf("err = %v, want both symlinks named", err)
+	}
+	// A dangling or relative link that stays inside the output is fine.
+	install2 := t.TempDir()
+	if err := os.Symlink("lib/missing", filepath.Join(install2, "rel")); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseSeedReferences(install2, zpkgDir, []string{seed}); err != nil {
+		t.Errorf("a relative link inside the output was refused: %v", err)
+	}
+}
+
+// A regular file that cannot be read cannot be judged: refused, never "clean".
+func TestRefuseSeedReferencesRefusesAFileItCannotRead(t *testing.T) {
+	zpkgDir, seed, _ := seedRefsStore(t)
+	install := t.TempDir()
+	f := filepath.Join(install, "share.la")
+	if err := os.WriteFile(f, []byte("libdir=/x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	denied(t, f)
+	err := refuseSeedReferences(install, zpkgDir, []string{seed})
+	if err == nil || !strings.Contains(err.Error(), "scan") {
+		t.Errorf("an unreadable file passed: %v", err)
+	}
+}
+
+// Opened but not readable (a directory reads as EISDIR): an error, not "names nothing".
+func TestTextNamesSeedReportsAReadFailure(t *testing.T) {
+	if f, err := textNamesSeed(t.TempDir(), []string{"/zpkg/x"}); err == nil {
+		t.Errorf("a read failure answered %q", f)
+	}
+}
+
+func TestRefuseSeedReferencesRefusesALinkItCannotRead(t *testing.T) {
+	zpkgDir, seed, _ := seedRefsStore(t)
+	install := t.TempDir()
+	if err := os.Symlink("x", filepath.Join(install, "l")); err != nil {
+		t.Fatal(err)
+	}
+	old := readlink
+	t.Cleanup(func() { readlink = old })
+	readlink = func(string) (string, error) { return "", errors.New("gone") }
+	err := refuseSeedReferences(install, zpkgDir, []string{seed})
+	if err == nil || !strings.Contains(err.Error(), "gone") {
+		t.Errorf("an unreadable link passed: %v", err)
 	}
 }
 
