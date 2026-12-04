@@ -155,11 +155,9 @@ func stageSeedGlibc(o stageOptions, zpkgDir string, closure []artifact.Resolved)
 	if len(srcs) == 0 {
 		return "", errors.New("--pass1-ledger-sha256 needs a registry to read the pass-1 provenance from (--dist or $ZPKG_DIST)")
 	}
-	// The ledger the signature claims is compared with o.Pass1Ledger INSIDE
-	// seedProvenance (its `want`), so it is not read back here.
-	_, closureDigest, prov, err := seedProvenance(srcs[0], artifact.GlibcProject, buildTagOf(cg.Version), o.OS, o.Arch, o.Pass1Ledger)
-	if err != nil {
-		return "", fmt.Errorf("the closure's %s %s is not vouched for as built from the pass-1 seed: %w", artifact.GlibcProject, cg.Version.Raw, err)
+	closureDigest, prov, failures := pass1Provenance(o, srcs, cg)
+	if err := errors.Join(failures...); err != nil {
+		return "", fmt.Errorf("the closure's %s %s is not vouched for as built from the pass-1 seed by any of %d registries: %w", artifact.GlibcProject, cg.Version.Raw, len(srcs), err)
 	}
 	mats, err := parseSeedMaterials(prov)
 	if err != nil {
@@ -215,6 +213,26 @@ func stageSeedGlibc(o stageOptions, zpkgDir string, closure []artifact.Resolved)
 		return "", fmt.Errorf("record the build glibc: %w", err)
 	}
 	return seedPrefix, nil
+}
+
+// pass1Provenance reads the signed pass-1 provenance of the closure's glibc.
+// The ledger the signature claims is compared with o.Pass1Ledger INSIDE
+// seedProvenance (its `want`), so it is not read back here.
+// $ZPKG_DIST is a LIST (a pass's own destination often leads it, empty); the
+// registry holding the pass-1 glibc is whichever entry vouches for it, so each
+// is asked in order and the refusals of all are kept.
+// It returns the refusal of every registry asked, or none when one vouched.
+func pass1Provenance(o stageOptions, srcs []string, cg *artifact.Resolved) (string, []byte, []error) {
+	var failures []error
+	for _, src := range srcs {
+		_, d, p, err := seedProvenance(src, artifact.GlibcProject, buildTagOf(cg.Version), o.OS, o.Arch, o.Pass1Ledger)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("%s: %w", src, err))
+			continue
+		}
+		return d, p, nil
+	}
+	return "", nil, failures
 }
 
 // findSeedPrefix finds, among the glibc prefixes of a store, the one marked as a
