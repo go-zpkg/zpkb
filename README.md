@@ -106,9 +106,13 @@ at once (`$PARALLEL`; default the smaller of 4 and the job budget; `1` is the
 sequential factory). `--jobs` is then the TOTAL `make -j` budget — 0 means one
 per CPU — and the running packages share it: a lone package gets all of it, four
 at once get a quarter each, so the machine is never oversubscribed. A package
-waits for the dependencies the closure walk found for it; one that fails stops its
-dependents (they are recorded as failed, stage `dependency`) while independent
-packages carry on. The log, `failures.txt`, `failures-detail.txt`, `tests.txt`,
+waits for the dependencies the closure walk found for it, and for the base
+toolchain (and `gnu.org/glibc` with `--libc=zpkx`) that every build uses; with
+`--parallel` above 1 a package that fails stops the packages that depend on it
+(they are recorded as failed, stage `dependency`) while independent packages
+carry on. Packages whose dependencies were not read (`--no-closure`) are only
+ordered after the previous one, never skipped, and `--parallel 1` never skips:
+it is the sequential factory. The log, `failures.txt`, `failures-detail.txt`, `tests.txt`,
 the stage plan and the summary come out in the closure's list order whatever
 order the builds finished in; the package at the head of the list streams live.
 `--mirror-from`, `--test-only` and `--seed-ledger` runs stay sequential.

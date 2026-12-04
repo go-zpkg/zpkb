@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"slices"
 	"strconv"
 	"sync"
 
@@ -217,33 +218,66 @@ func (f *factory) processProject(proj string, env projectEnv) {
 // the project before it — the sequential order, which is always safe. That is
 // every project when there was no closure walk (--no-closure, where the
 // operator's order is the order) and whenever `read` is nil.
-func listEdges(list []string, read map[string][]*pantry.Recipe, tgt target.Target) [][]int {
+//
+// Every build's environment also holds the base toolchain (build.BaseToolchain),
+// and with --libc=zpkx the gnu.org/glibc artifact, whether or not a recipe names
+// them; so a project that is not itself one of them waits for the ones that come
+// before it in the list.
+//
+// hard edges are dependencies: a failure skips the dependent. soft edges only
+// order — the "wait for the previous entry" of an unread project — and never
+// skip anything.
+type listGraph struct{ hard, soft [][]int }
+
+// orderOnly is the graph with every dependency demoted to an ordering edge.
+func (g listGraph) orderOnly() listGraph {
+	o := listGraph{hard: make([][]int, len(g.hard)), soft: make([][]int, len(g.soft))}
+	for i := range g.hard {
+		o.soft[i] = append(slices.Clone(g.soft[i]), g.hard[i]...)
+	}
+	return o
+}
+
+func listEdges(list []string, read map[string][]*pantry.Recipe, tgt target.Target, zpkxLibc bool) listGraph {
 	pos := make(map[string]int, len(list))
 	for i := len(list) - 1; i >= 0; i-- {
 		pos[list[i]] = i // the first occurrence wins
 	}
-	edges := make([][]int, len(list))
+	ambient := map[string]bool{}
+	for _, spec := range build.BaseToolchain() {
+		ambient[depName(spec)] = true
+	}
+	if zpkxLibc {
+		ambient["gnu.org/glibc"] = true
+	}
+	g := listGraph{hard: make([][]int, len(list)), soft: make([][]int, len(list))}
 	for i, p := range list {
-		recs, ok := read[p]
-		if !ok {
-			if i > 0 {
-				edges[i] = []int{i - 1}
-			}
-			continue
-		}
 		seen := map[int]bool{}
+		add := func(name string) {
+			if j, in := pos[name]; in && j < i && !seen[j] {
+				seen[j] = true
+				g.hard[i] = append(g.hard[i], j)
+			}
+		}
+		if !ambient[p] {
+			for name := range ambient {
+				add(name)
+			}
+		}
+		recs, ok := read[p]
+		if !ok && i > 0 {
+			g.soft[i] = []int{i - 1}
+		}
 		for _, rec := range recs {
 			for _, deps := range []map[string]any{rec.Dependencies, build.BuildDeps(rec)} {
 				for _, spec := range build.DepSpecs(deps, tgt) {
-					if j, in := pos[depName(spec)]; in && j < i && !seen[j] {
-						seen[j] = true
-						edges[i] = append(edges[i], j)
-					}
+					add(depName(spec))
 				}
 			}
 		}
+		slices.Sort(g.hard[i]) // map order must not reach the graph
 	}
-	return edges
+	return g
 }
 
 // errPackageFailed is what a package's task returns when one of its versions
@@ -256,7 +290,13 @@ var errPackageFailed = errors.New("a version failed")
 // tests and stage entries all arrive in list order. budget is the total number
 // of jobs the builds running together share; with par == 1 each build keeps the
 // runner's own setting (--jobs, 0 = one per CPU) instead.
-func (f *factory) runProjects(list []string, edges [][]int, env projectEnv, par, budget int) {
+//
+// With par == 1 nothing is ever skipped: every edge only orders, which is what
+// the sequential loop always did.
+func (f *factory) runProjects(list []string, g listGraph, env projectEnv, par, budget int) {
+	if par == 1 {
+		g = g.orderOnly()
+	}
 	if par > 1 {
 		fmt.Fprintf(f.stdout, "parallel: up to %d package(s) at once, sharing %d job(s)\n", par, budget)
 	}
@@ -271,7 +311,7 @@ func (f *factory) runProjects(list []string, edges [][]int, env projectEnv, par,
 		i, _ := strconv.Atoi(name)
 		return i
 	}
-	err := runSched(listNodes(list, edges), schedOptions{Parallel: par, Budget: budget}, schedHooks{
+	err := runSched(listNodes(list, g), schedOptions{Parallel: par, Budget: budget}, schedHooks{
 		Run: func(name string, jobs int) error {
 			i := index(name)
 			if par == 1 {
@@ -316,12 +356,15 @@ func (f *factory) runProjects(list []string, edges [][]int, env projectEnv, par,
 // listNodes is the scheduler graph of list: one node per entry, named by its
 // index (a project can appear twice in an operator's --recipes, and the
 // sequential loop visited it twice).
-func listNodes(list []string, edges [][]int) []schedNode {
+func listNodes(list []string, g listGraph) []schedNode {
 	nodes := make([]schedNode, len(list))
 	for i := range list {
 		nodes[i].Name = fmt.Sprint(i)
-		for _, j := range edges[i] {
+		for _, j := range g.hard[i] {
 			nodes[i].Deps = append(nodes[i].Deps, fmt.Sprint(j))
+		}
+		for _, j := range g.soft[i] {
+			nodes[i].After = append(nodes[i].After, fmt.Sprint(j))
 		}
 	}
 	return nodes

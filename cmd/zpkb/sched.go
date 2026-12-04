@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"runtime"
+	"slices"
 )
 
 // A dependency-graph scheduler for `zpkb factory`.
@@ -29,7 +30,12 @@ import (
 // schedNode is one unit of work and the names it waits for.
 type schedNode struct {
 	Name string
+	// Deps are the nodes this one needs: it starts after they succeed and is
+	// skipped, never run, when one of them fails or is skipped.
 	Deps []string
+	// After are nodes this one only follows: it starts after they have finished,
+	// whatever became of them. A name in both lists is a dependency.
+	After []string
 }
 
 // schedOutcome is what Done is told about a node.
@@ -79,12 +85,14 @@ func checkSchedGraph(nodes []schedNode) ([][]int, error) {
 	}
 	deps := make([][]int, len(nodes))
 	for i, n := range nodes {
-		for _, d := range n.Deps {
+		for _, d := range slices.Concat(n.Deps, n.After) {
 			j, ok := idx[d]
 			if !ok {
 				return nil, fmt.Errorf("sched: node %q waits for %q, which is not a node", n.Name, d)
 			}
-			deps[i] = append(deps[i], j)
+			if !slices.Contains(deps[i], j) {
+				deps[i] = append(deps[i], j)
+			}
 		}
 	}
 	// Kahn's algorithm: whatever is left over sits on a cycle.
@@ -163,6 +171,19 @@ func runSched(nodes []schedNode, opt schedOptions, h schedHooks) error {
 			users[j] = append(users[j], i)
 		}
 	}
+	// hard[u] holds the dependencies of u whose failure skips it; the other
+	// entries of deps[u] (After) only order it.
+	hard := make([]map[int]bool, n)
+	for u, nd := range nodes {
+		hard[u] = map[int]bool{}
+		for _, d := range nd.Deps {
+			for _, j := range deps[u] {
+				if nodes[j].Name == d {
+					hard[u][j] = true
+				}
+			}
+		}
+	}
 	state := make([]schedState, n)
 	out := make([]schedOutcome, n)
 	for i := range out {
@@ -181,7 +202,7 @@ func runSched(nodes []schedNode, opt schedOptions, h schedHooks) error {
 	finish = func(i int) {
 		state[i] = schedDone
 		for _, u := range users[i] {
-			if out[i].Err != nil && !out[u].Skipped {
+			if out[i].Err != nil && hard[u][i] && !out[u].Skipped {
 				out[u].Skipped, out[u].Blocker = true, nodes[i].Name
 				out[u].Err = fmt.Errorf("dependency %s did not succeed", nodes[i].Name)
 				finish(u)

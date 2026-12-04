@@ -538,13 +538,11 @@ func TestRunFactoryFailureStages(t *testing.T) {
 		if code := h.run(t, "--recipes", "app.org", "--max-versions", "1"); code != 0 {
 			t.Fatalf("code = %d", code)
 		}
-		// A package whose dependency failed is not attempted (it would be
-		// built against nothing) and is counted as failed, stage "dependency".
-		if got := h.failuresFile(t); got != "lib.org latest versions\napp.org latest dependency\n" {
+		if got := h.failuresFile(t); got != "lib.org latest versions\n" {
 			t.Fatalf("failures.txt = %q", got)
 		}
-		if got := strings.Join(h.built, " "); got != "" {
-			t.Fatalf("a dependent of a failed dep must not be built: built = %q", got)
+		if got := strings.Join(h.built, " "); got != "app.org@=2.0" {
+			t.Fatalf("a failed dep must not stop the rest (--parallel 1 is the sequential factory): built = %q", got)
 		}
 	})
 

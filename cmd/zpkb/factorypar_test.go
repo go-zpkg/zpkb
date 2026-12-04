@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"errors"
 	"reflect"
-	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -136,31 +135,59 @@ func TestListEdges(t *testing.T) {
 		"app":  append(rec("lib", "tool", "late", "nowhere"), rec("lib")...),
 		"late": rec("app"),
 	}
-	got := listEdges(list, read, tgt)
+	got := listEdges(list, read, tgt, false)
 	// The second "lib" has a read entry with no dependencies: no edges.
 	want := [][]int{nil, {0}, {0, 1}, {2}, nil}
-	norm := func(e [][]int) [][]int {
-		for _, s := range e {
-			slices.Sort(s)
-		}
-		return e
+	if !reflect.DeepEqual(got.hard, want) {
+		t.Fatalf("hard edges = %v, want %v", got.hard, want)
 	}
-	if !reflect.DeepEqual(norm(got), norm(want)) {
-		t.Fatalf("edges = %v, want %v", got, want)
+	for i, s := range got.soft {
+		if len(s) != 0 {
+			t.Fatalf("project %d is read, yet has ordering edges %v", i, s)
+		}
 	}
 
-	// Without a read entry a project chains to the one before it.
-	chain := listEdges([]string{"a", "b", "c"}, nil, tgt)
-	if !reflect.DeepEqual(chain, [][]int{nil, {0}, {1}}) {
-		t.Fatalf("chain = %v", chain)
+	// Without a read entry a project only FOLLOWS the one before it.
+	chain := listEdges([]string{"a", "b", "c"}, nil, tgt, false)
+	if !reflect.DeepEqual(chain.soft, [][]int{nil, {0}, {1}}) || len(chain.hard[1])+len(chain.hard[2]) != 0 {
+		t.Fatalf("chain = %+v", chain)
 	}
 }
 
-func TestListNodes(t *testing.T) {
-	got := listNodes([]string{"a", "a", "b"}, [][]int{nil, {0}, {0, 1}})
-	want := []schedNode{{Name: "0"}, {Name: "1", Deps: []string{"0"}}, {Name: "2", Deps: []string{"0", "1"}}}
+func TestListEdgesAddsTheAmbientToolchain(t *testing.T) {
+	tgt := target.Target{Platform: "linux", Arch: "x86-64"}
+	list := []string{"gnu.org/make", "app.org", "gnu.org/glibc", "gnu.org/autoconf", "other.org"}
+	read := map[string][]*pantry.Recipe{}
+	for _, p := range list {
+		read[p] = nil
+	}
+	// Ambient: every project that is not itself part of it waits for the base
+	// toolchain members listed before it. (make is one; autoconf comes later.)
+	plain := listEdges(list, read, tgt, false)
+	if want := [][]int{nil, {0}, {0}, nil, {0, 3}}; !reflect.DeepEqual(plain.hard, want) {
+		t.Fatalf("hard = %v, want %v", plain.hard, want)
+	}
+	// With --libc=zpkx glibc is ambient too: later projects wait for it, and
+	// glibc itself (not a base member, but ambient) waits for nothing of its own.
+	zpkx := listEdges(list, read, tgt, true)
+	if want := [][]int{nil, {0}, nil, nil, {0, 2, 3}}; !reflect.DeepEqual(zpkx.hard, want) {
+		t.Fatalf("zpkx hard = %v, want %v", zpkx.hard, want)
+	}
+}
+
+func TestListGraphOrderOnlyAndNodes(t *testing.T) {
+	g := listGraph{hard: [][]int{nil, {0}, {0, 1}}, soft: [][]int{nil, nil, {1}}}
+	got := listNodes([]string{"a", "a", "b"}, g)
+	want := []schedNode{{Name: "0"}, {Name: "1", Deps: []string{"0"}}, {Name: "2", Deps: []string{"0", "1"}, After: []string{"1"}}}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("nodes = %v", got)
+	}
+	o := g.orderOnly()
+	if len(o.hard[1])+len(o.hard[2]) != 0 || !reflect.DeepEqual(o.soft, [][]int{nil, {0}, {1, 0, 1}}) {
+		t.Fatalf("orderOnly = %+v", o)
+	}
+	if len(g.hard[2]) != 2 || len(g.soft[2]) != 1 {
+		t.Fatal("orderOnly changed its receiver")
 	}
 }
 
@@ -168,7 +195,7 @@ func TestRunProjectsRefusesAForwardEdge(t *testing.T) {
 	var out, errb bytes.Buffer
 	f := &factory{stdout: &out, stderr: &errb, runner: &build.Runner{}, testCounts: map[testState]int{}}
 	// 0 waits for 1 and 1 for 0: a cycle the sequential list order cannot make.
-	f.runProjects([]string{"a", "b"}, [][]int{{1}, {0}}, projectEnv{}, 2, 2)
+	f.runProjects([]string{"a", "b"}, listGraph{hard: [][]int{{1}, {0}}, soft: make([][]int, 2)}, projectEnv{}, 2, 2)
 	if f.failed != 1 || !strings.Contains(f.failures.String(), "scheduler latest graph") {
 		t.Fatalf("failed=%d failures=%q", f.failed, f.failures.String())
 	}
@@ -272,5 +299,42 @@ func TestFactoryParallelFlagRefusesNegative(t *testing.T) {
 	h := newFactoryHarness(t)
 	if code := h.run(t, "--parallel", "-1", "--recipes", "a.org"); code != 2 {
 		t.Fatalf("code = %d, want 2", code)
+	}
+}
+
+func TestFactoryParallelUnreadProjectsAreOrderedNotSkipped(t *testing.T) {
+	// --no-closure: nothing was read, so each project only follows the one
+	// before it. One failure must not stop the rest.
+	for _, par := range []string{"1", "4"} {
+		h := parallelHarness(t, func(p string) error {
+			if p == "a.org" {
+				return errors.New("compiler exploded")
+			}
+			return nil
+		})
+		if code := h.run(t, "--parallel", par, "--no-closure", "--recipes", "a.org b.org c.org", "--max-versions", "1"); code != 0 {
+			t.Fatalf("parallel %s: code = %d", par, code)
+		}
+		if got := h.failuresFile(t); got != "a.org 2.0 build\n" {
+			t.Fatalf("parallel %s: failures.txt = %q", par, got)
+		}
+		if got := strings.Join(h.built, " "); got != "b.org@=2.0 c.org@=2.0" {
+			t.Fatalf("parallel %s: built = %q", par, got)
+		}
+	}
+}
+
+func TestFactoryParallelOneNeverSkips(t *testing.T) {
+	h := parallelHarness(t, func(p string) error {
+		if p == "a.org" {
+			return errors.New("compiler exploded")
+		}
+		return nil
+	})
+	if code := h.run(t, "--parallel", "1", "--recipes", "a.org b.org c.org app.org", "--max-versions", "1"); code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	if got := h.failuresFile(t); got != "a.org 2.0 build\n" {
+		t.Fatalf("failures.txt = %q (app.org must still be attempted, as the sequential factory did)", got)
 	}
 }

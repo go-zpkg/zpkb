@@ -571,7 +571,7 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 	if f.mirror != "" || f.testOnly || f.seeded {
 		par = 1
 	}
-	f.runProjects(list, listEdges(list, read, tgt), projectEnv{
+	f.runProjects(list, listEdges(list, read, tgt, f.runner.LibcMode == "zpkx"), projectEnv{
 		logical: logicalSet, overlayDir: *overlayDir, pantryDir: *pantryDir, maxVersions: *maxVersions,
 	}, par, factoryBudget(*jobs))
 

@@ -432,3 +432,43 @@ func runSchedT(t testing.TB, nodes []schedNode, opt schedOptions, h schedHooks) 
 		return nil
 	}
 }
+
+func TestSchedAfterOrdersButNeverSkips(t *testing.T) {
+	// b only follows a; c needs a; d needs c (so is skipped with it); e both
+	// follows and needs a (a dependency wins).
+	nodes := []schedNode{
+		{Name: "a"},
+		{Name: "b", After: []string{"a"}},
+		{Name: "c", Deps: []string{"a"}},
+		{Name: "d", Deps: []string{"c"}},
+		{Name: "e", Deps: []string{"a"}, After: []string{"a"}},
+	}
+	var mu sync.Mutex
+	var ran []string
+	got := map[string]schedOutcome{}
+	err := runSchedT(t, nodes, schedOptions{Parallel: 4, Budget: 4}, schedHooks{
+		Run: func(name string, _ int) error {
+			mu.Lock()
+			ran = append(ran, name)
+			mu.Unlock()
+			if name == "a" {
+				time.Sleep(20 * time.Millisecond)
+				return errors.New("a failed")
+			}
+			return nil
+		},
+		Done: func(o schedOutcome) { got[o.Name] = o },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ran[0] != "a" || !slices.Contains(ran, "b") || slices.Contains(ran, "c") || slices.Contains(ran, "e") {
+		t.Fatalf("ran = %v", ran)
+	}
+	if got["b"].Skipped || got["b"].Err != nil {
+		t.Fatalf("b = %+v", got["b"])
+	}
+	if !got["c"].Skipped || !got["d"].Skipped || !got["e"].Skipped || got["e"].Blocker != "a" {
+		t.Fatalf("c=%+v d=%+v e=%+v", got["c"], got["d"], got["e"])
+	}
+}
