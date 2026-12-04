@@ -12,6 +12,10 @@ import (
 // returns what a build would see in ZPKB_GLIBC_PREFIX and ZPKB_GLIBC_LIB.
 func resolveGlibc(t *testing.T, zpkgDir string) (prefix, lib, stderr string, ok bool) {
 	t.Helper()
+	// The wrapper runs in a Linux build guest, whose sort has -V; a BSD host's may not.
+	if !sortHasV("sort") {
+		t.Skip("this host's sort has no -V (the wrapper's bkresolve needs it)")
+	}
 	script := strings.Join(sysrootResolve, "\n") + "\nprintf 'P=%s\\nL=%s\\n' \"$ZPKB_GLIBC_PREFIX\" \"$ZPKB_GLIBC_LIB\"\n"
 	cmd := exec.Command("sh", "-c", script)
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "ZPKG_DIR=" + zpkgDir}
@@ -26,6 +30,16 @@ func resolveGlibc(t *testing.T, zpkgDir string) (prefix, lib, stderr string, ok 
 		t.Fatalf("unexpected output %q", out)
 	}
 	return strings.TrimPrefix(parts[0], "P="), strings.TrimPrefix(parts[1], "L="), se.String(), true
+}
+
+func sortHasV(name string) bool {
+	return exec.Command(name, "-V", os.DevNull).Run() == nil
+}
+
+func TestSortHasVSaysNoForACommandThatCannotRun(t *testing.T) {
+	if sortHasV(filepath.Join(t.TempDir(), "no-such-sort")) {
+		t.Error("a command that does not exist has -V")
+	}
 }
 
 func touch(t *testing.T, p string) {
