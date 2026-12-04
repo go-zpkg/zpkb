@@ -265,6 +265,21 @@ func TestSchedReplayOrderIsDeterministic(t *testing.T) {
 	}
 }
 
+// One at a time is the sequential factory: a panic crashes the run with the
+// stack of the build, it is not turned into a failure line.
+func TestSchedPanicAtParallelOneCrashesWithItsStack(t *testing.T) {
+	r := newSchedRecorder()
+	r.panics = map[string]bool{"b": true}
+	defer func() {
+		msg, _ := recover().(string)
+		if !strings.Contains(msg, "boom b") || !strings.Contains(msg, "stack of the build") || !strings.Contains(msg, "goroutine") {
+			t.Fatalf("recovered %q, want the panic and the stack of the build", msg)
+		}
+	}()
+	_ = runSched(diamondNodes(), schedOptions{Parallel: 1, Budget: 1}, schedHooks{Run: r.run})
+	t.Fatal("runSched returned: the panic was swallowed")
+}
+
 func TestSchedPanicIsAFailureOfThatNode(t *testing.T) {
 	r := newSchedRecorder()
 	r.panics = map[string]bool{"b": true}

@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"runtime"
+	"runtime/debug"
 	"slices"
 )
 
@@ -154,6 +155,8 @@ type schedEnd struct {
 	err  error
 	pnc  bool
 	jobs int
+
+	stack []byte // of the panic, when pnc
 }
 
 // runSched runs the graph and returns once every node has been reported. The
@@ -248,7 +251,7 @@ func runSched(nodes []schedNode, opt schedOptions, h schedHooks) error {
 				e := schedEnd{i: i, jobs: jobs}
 				defer func() {
 					if r := recover(); r != nil {
-						e.err, e.pnc = fmt.Errorf("panic: %v", r), true
+						e.err, e.pnc, e.stack = fmt.Errorf("panic: %v", r), true, debug.Stack()
 					}
 					ends <- e
 				}()
@@ -258,6 +261,11 @@ func runSched(nodes []schedNode, opt schedOptions, h schedHooks) error {
 		// Dispatching changes no node to done, and the graph is acyclic, so while
 		// reported < n at least one node is running to wait for.
 		e := <-ends
+		if e.pnc && parallel == 1 {
+			// One at a time is the sequential factory, where a panic crashes the
+			// run with its stack: it is not turned into a failure line.
+			panic(fmt.Sprintf("%v\n\nstack of the build that panicked:\n%s", e.err, e.stack))
+		}
 		running--
 		free += e.jobs
 		out[e.i].Err, out[e.i].Panicked, out[e.i].Jobs = e.err, e.pnc, e.jobs
