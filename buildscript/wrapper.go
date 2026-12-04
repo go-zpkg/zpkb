@@ -951,15 +951,43 @@ const baseSysrootFlags = `--sysroot="$ZPKB_GLIBC_PREFIX" -isystem "${ZPKB_GLIBC_
 // is noise at best.
 const bindgenSysrootFlags = `--sysroot="$ZPKB_GLIBC_PREFIX" -isystem "${ZPKB_GLIBC_PREFIX}include" -isystem "${ZPKB_KHDR_PREFIX}include"`
 
+// BuildGlibcRecord is the file, directly under $ZPKG_DIR, in which the builder
+// stager (zpkb builder, with a pass-1 ledger) records the guest path of the
+// glibc the build links against.
+//
+// ⛔ WHY A RECORD AND NOT `sort -V | tail -n1`. A rootfs that also carries the
+// SEED's glibc (a build environment only, staged so the first pass's stubs can
+// start) holds two gnu.org/glibc prefixes, and "the newest by version sort" is
+// then a coin the version strings toss: both read 2.44.0. The stager knows
+// which one is the closure's; the wrapper must be told, not guess. The record
+// exists ONLY in such a rootfs, so every other build keeps resolving as before.
+const BuildGlibcRecord = ".zpkb-build-glibc"
+
+// BuildGlibcFn is the shell function that answers "which glibc prefix does this
+// build link against": the recorded one when the record exists (a record that
+// does not name an existing absolute directory is an ERROR, not a fallback —
+// falling back is how the seed's glibc would be picked), else the newest.
+const BuildGlibcFn = `bkglibc() { if [ -r "$ZPKG_DIR/` + BuildGlibcRecord + `" ]; then _bkp=; read -r _bkp < "$ZPKG_DIR/` + BuildGlibcRecord + `"; case "$_bkp" in /*) if [ -d "$_bkp" ]; then printf '%s\n' "$_bkp"; return 0; fi;; esac; echo "zpkb: $ZPKG_DIR/` + BuildGlibcRecord + ` names '$_bkp', which is not an absolute directory that exists" >&2; return 1; fi; bkresolve "$ZPKG_DIR/gnu.org/glibc/v[0-9]*"; }`
+
+// BuildGlibcLibFn is the shell function that finds the directory holding the
+// loader inside a glibc prefix, in the layouts artifact.FindLoaderFor knows
+// (lib/glibc-*/, lib/, lib64/). Our own glibc keeps the loader in lib/, where
+// the old lookup (lib/glibc-* only) found nothing, left ZPKB_GLIBC_LIB empty
+// and let `--dynamic-linker=ld-linux-x86-64.so.2` out as a RELATIVE path. With
+// a build record, an unresolved or relative answer stops the build.
+const BuildGlibcLibFn = `bkglibclib() { if [ -z "$1" ]; then return 0; fi; set +f; _bkd="$(bkresolve "${1}lib/glibc-[0-9]*")"; if [ -z "$_bkd" ]; then for _bks in lib lib64; do for _bkf in "${1}$_bks"/ld-linux-*.so.* "${1}$_bks"/ld64.so.*; do if [ -e "$_bkf" ] || [ -L "$_bkf" ]; then _bkd="${1}$_bks"; break 2; fi; done; done; fi; if [ -r "$ZPKG_DIR/` + BuildGlibcRecord + `" ]; then case "$_bkd" in /*) ;; *) echo "zpkb: no loader directory under '${1}' (lib/glibc-*, lib, lib64) for the glibc this build is recorded to link against" >&2; return 1;; esac; fi; printf '%s\n' "$_bkd"; }`
+
 // sysrootResolve locates the artifacts a pkgx-supplied libc toolchain needs and
 // exports their prefixes. Shared with the TEST wrapper, which needs the same
 // sysroot for the same reason and must not grow a second copy that drifts.
 var sysrootResolve = []string{
 	`bkresolve() { set +f; for d in $1; do case "$d" in *'*'*|*'['*) continue;; esac; printf '%s\n' "$d"; done | sort -V | tail -n1; }`,
-	`export ZPKB_GLIBC_PREFIX="$(bkresolve "$ZPKG_DIR/gnu.org/glibc/v[0-9]*")"`,
-	`[ -n "$ZPKB_GLIBC_PREFIX" ] && export ZPKB_GLIBC_PREFIX="$ZPKB_GLIBC_PREFIX/"`,
-	`export ZPKB_GLIBC_LIB="$(bkresolve "${ZPKB_GLIBC_PREFIX}lib/glibc-[0-9]*")"`,
-	`[ -n "$ZPKB_GLIBC_LIB" ] && export ZPKB_GLIBC_LIB="$ZPKB_GLIBC_LIB/"`,
+	BuildGlibcFn,
+	BuildGlibcLibFn,
+	`_bkg="$(bkglibc)" || exit 1`,
+	`export ZPKB_GLIBC_PREFIX="${_bkg:+$_bkg/}"`,
+	`_bkg="$(bkglibclib "$ZPKB_GLIBC_PREFIX")" || exit 1`,
+	`export ZPKB_GLIBC_LIB="${_bkg:+$_bkg/}"`,
 	`export ZPKB_KHDR_PREFIX="$(bkresolve "$ZPKG_DIR/kernel.org/linux-headers/v[0-9]*")"`,
 	`[ -n "$ZPKB_KHDR_PREFIX" ] && export ZPKB_KHDR_PREFIX="$ZPKB_KHDR_PREFIX/"`,
 	`export ZPKB_LIBCXX_PREFIX="$(bkresolve "$ZPKG_DIR/libcxx.llvm.org/v[0-9]*")"`,
