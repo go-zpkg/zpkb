@@ -209,10 +209,13 @@ func (f *factory) processProject(proj string, env projectEnv) {
 // walk and the builder use — build.DepSpecs over Dependencies, and over
 // build.BuildDeps.
 //
-// Only a dependency that comes EARLIER in the list counts. The list is the
-// sequential order and a valid build order, so this keeps it a topological
-// order, and it is what breaks the cycles the build graph has (gnu.org/gcc
-// build-depends on itself): the edge that closes a cycle points forward.
+// Only a dependency that comes EARLIER in the list is a dependency edge. The
+// list is the sequential order and a valid build order, so this keeps it a
+// topological order, and it is what breaks the cycles the build graph has
+// (gnu.org/gcc build-depends on itself): the edge that closes a cycle points
+// forward. One that points forward becomes an ordering-only edge the other way
+// (the later project waits for the earlier one, as it did sequentially), so
+// nothing a project could see depends on which build finishes first.
 //
 // A project the walk did not read has no known dependencies, so it waits for
 // the project before it — the sequential order, which is always safe. That is
@@ -254,9 +257,18 @@ func listEdges(list []string, read map[string][]*pantry.Recipe, tgt target.Targe
 	for i, p := range list {
 		seen := map[int]bool{}
 		add := func(name string) {
-			if j, in := pos[name]; in && j < i && !seen[j] {
+			j, in := pos[name]
+			switch {
+			case !in || j == i || seen[j]:
+			case j < i:
 				seen[j] = true
 				g.hard[i] = append(g.hard[i], j)
+			default:
+				// A dependency listed AFTER its dependent: sequentially the
+				// dependent ran first, so the dependency waits for it (ordering
+				// only), or what the dependent saw would depend on timing.
+				seen[j] = true
+				g.soft[j] = append(g.soft[j], i)
 			}
 		}
 		// A toolchain project's own environment holds the other members too
@@ -276,6 +288,10 @@ func listEdges(list []string, read map[string][]*pantry.Recipe, tgt target.Targe
 			}
 		}
 		slices.Sort(g.hard[i]) // map order must not reach the graph
+	}
+	for i := range g.soft {
+		slices.Sort(g.soft[i])
+		g.soft[i] = slices.Compact(g.soft[i])
 	}
 	return g
 }

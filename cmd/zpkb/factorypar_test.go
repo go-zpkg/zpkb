@@ -131,7 +131,7 @@ func TestListEdges(t *testing.T) {
 		"lib":  rec(),
 		"tool": rec("lib"),
 		// app: runtime dep lib (twice, through two recipes), tool; "late" comes
-		// AFTER app in the list, so that edge is dropped; "nowhere" is not listed.
+		// AFTER app in the list, so that is no dependency edge; "nowhere" is not listed.
 		"app":  append(rec("lib", "tool", "late", "nowhere"), rec("lib")...),
 		"late": rec("app"),
 	}
@@ -141,10 +141,10 @@ func TestListEdges(t *testing.T) {
 	if !reflect.DeepEqual(got.hard, want) {
 		t.Fatalf("hard edges = %v, want %v", got.hard, want)
 	}
-	for i, s := range got.soft {
-		if len(s) != 0 {
-			t.Fatalf("project %d is read, yet has ordering edges %v", i, s)
-		}
+	// app names "late", listed after it: late (3) waits for app (2), ordering
+	// only; every other project is read and has no ordering edge.
+	if wantSoft := [][]int{nil, nil, nil, {2}, nil}; !reflect.DeepEqual(got.soft, wantSoft) {
+		t.Fatalf("soft edges = %v, want %v", got.soft, wantSoft)
 	}
 
 	// Without a read entry a project only FOLLOWS the one before it.
