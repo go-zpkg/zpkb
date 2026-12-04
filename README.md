@@ -101,6 +101,24 @@ that does not work, so a gate would stop a run over a missing host config file.
 factory tests what it publishes once, and that is how an artifact which stopped
 working gets noticed afterwards.
 
+`zpkb factory --parallel N` builds up to N independent packages of the closure
+at once (`$PARALLEL`; opt-in: the default, `1`, is the sequential factory). `--jobs` is then the TOTAL `make -j` budget — 0 means one
+per CPU — and the running packages share it: a lone package gets all of it, four
+at once get a quarter each, so the machine is never oversubscribed. A package
+waits for the dependencies the closure walk found for it, and for the base
+toolchain, `llvm.org` (and with `--libc=zpkx` glibc, the kernel headers,
+binutils and libcxx) that every build uses. A tool installed with its own runtime
+closure that is not itself in the list is not modelled, which is why parallelism is
+opt-in. With
+`--parallel` above 1 a package that fails stops the packages that depend on it
+(they are recorded as failed, stage `dependency`) while independent packages
+carry on. Packages whose dependencies were not read (`--no-closure`) are only
+ordered after the previous one, never skipped, and `--parallel 1` never skips:
+it is the sequential factory. The log, `failures.txt`, `failures-detail.txt`, `tests.txt`,
+the stage plan and the summary come out in the closure's list order whatever
+order the builds finished in; the package at the head of the list streams live.
+`--mirror-from`, `--test-only` and `--seed-ledger` runs stay sequential.
+
 `zpkb depsplit` finds the recipes that name ONE project in BOTH dependency
 lists with constraints that select DIFFERENT versions. The two lists are kept
 apart on purpose — the runtime list is the set a build LINKS against, the
