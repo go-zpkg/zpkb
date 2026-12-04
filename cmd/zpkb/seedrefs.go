@@ -101,15 +101,13 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 			return nil
 		}
 		rel, _ := filepath.Rel(install, p)
-		if interp, err := artifact.ELFInterp(p); err != nil {
-			return nil // not an ELF (or not readable as one): nothing to name
-		} else if f := hit(interp); f != "" {
+		// A file that is not an ELF yields "" and no lists, which name nothing: the
+		// errors are the reader's way of saying so, not a verdict to act on.
+		interp, _ := artifact.ELFInterp(p)
+		if f := hit(interp); f != "" {
 			problems = append(problems, fmt.Sprintf("  %s: PT_INTERP %s is under the seed prefix %s", rel, interp, f))
 		}
-		runpath, rpath, err := artifact.ELFRunpath(p)
-		if err != nil {
-			return nil
-		}
+		runpath, rpath, _ := artifact.ELFRunpath(p)
 		for _, e := range []struct {
 			kind string
 			list []string

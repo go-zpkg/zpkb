@@ -70,7 +70,8 @@ func TestRefuseSeedReferences(t *testing.T) {
 				t.Fatal(err)
 			}
 			tc.write(t, filepath.Join(install, "bin", "tool"))
-			err := refuseSeedReferences(install, zpkgDir, prefixes)
+			var err error
+			noPanic(t, func() { err = refuseSeedReferences(install, zpkgDir, prefixes) })
 			switch {
 			case tc.want == "" && err != nil:
 				t.Errorf("refused: %v", err)
@@ -89,5 +90,119 @@ func TestSeededPassIsNotGatedBySeedReferences(t *testing.T) {
 	f := &factory{seeded: true}
 	if err := f.refuseSeedRefs(t.TempDir()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// noPanic runs fn and reports a panic as a failed assertion: a guard whose
+// removal crashes the code after it is held by the crash, not by a test, and a
+// crash takes every other test of the binary down with it.
+func noPanic(t *testing.T, fn func()) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("panicked: %v", r)
+		}
+	}()
+	fn()
+}
+
+// denied makes p unreadable for the test and restores it so TempDir can go.
+func denied(t *testing.T, p string) {
+	t.Helper()
+	if err := os.Chmod(p, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
+	if _, err := os.ReadFile(p); err == nil {
+		if _, err := os.ReadDir(p); err == nil {
+			t.Skip("permissions are not enforced here (running as root?)")
+		}
+	}
+}
+
+func TestSeedPrefixesRefusesWhatItCannotRead(t *testing.T) {
+	// The store is not a directory: not "absent", so not "no prefix is marked".
+	file := filepath.Join(t.TempDir(), "zpkg")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := seedPrefixes(file); err == nil {
+		t.Errorf("a store that is a file answered %v", got)
+	}
+
+	// A marker that cannot be read, in a version directory.
+	zpkgDir, seed, _ := seedRefsStore(t)
+	marker := filepath.Join(seed, artifact.SeedMarkerName)
+	denied(t, marker)
+	if got, err := seedPrefixes(zpkgDir); err == nil {
+		t.Errorf("an unreadable marker answered %v", got)
+	}
+
+	// A project directory that cannot be listed.
+	zpkgDir2 := filepath.Join(t.TempDir(), "zpkg")
+	proj := filepath.Join(zpkgDir2, "gnu.org", "glibc")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	denied(t, proj)
+	if got, err := seedPrefixes(zpkgDir2); err == nil {
+		t.Errorf("an unlistable project directory answered %v", got)
+	}
+}
+
+func TestRefuseSeedReferencesRefusesWhatItCannotRead(t *testing.T) {
+	zpkgDir, seed, _ := seedRefsStore(t)
+	install := t.TempDir()
+	locked := filepath.Join(install, "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	denied(t, locked)
+	err := refuseSeedReferences(install, zpkgDir, []string{seed})
+	if err == nil || !strings.Contains(err.Error(), "scan") {
+		t.Errorf("an unreadable directory of the output passed: %v", err)
+	}
+}
+
+// A symlink is not a file of the output: whatever it points at is somebody
+// else's. Reading through it would blame the output for the target.
+func TestRefuseSeedReferencesDoesNotFollowSymlinks(t *testing.T) {
+	zpkgDir, seed, _ := seedRefsStore(t)
+	outside := filepath.Join(t.TempDir(), "elf")
+	writeELFInterp(t, outside, guestPath(seed, zpkgDir)+"/lib/ld.so")
+	install := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(install, "link")); err != nil {
+		t.Fatal(err)
+	}
+	if err := refuseSeedReferences(install, zpkgDir, []string{seed}); err != nil {
+		t.Errorf("a symlink was followed: %v", err)
+	}
+}
+
+// The factory half: the store is ZPKG_DIR, a seeded pass is not gated, and an
+// unseeded pass is refused for an output that names a seed prefix.
+func TestFactoryGateRefusesAnOutputNamingTheSeed(t *testing.T) {
+	zpkgDir, seed, _ := seedRefsStore(t)
+	t.Setenv("ZPKG_DIR", zpkgDir)
+	install := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(install, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeELFInterp(t, filepath.Join(install, "bin", "tool"), guestPath(seed, zpkgDir)+"/lib/glibc-2.44/ld-linux-x86-64.so.2")
+
+	if err := (&factory{seeded: false}).refuseSeedRefs(install); err == nil || !strings.Contains(err.Error(), "PT_INTERP") {
+		t.Errorf("unseeded: err = %v, want a PT_INTERP refusal", err)
+	}
+	if err := (&factory{seeded: true}).refuseSeedRefs(install); err != nil {
+		t.Errorf("a seeded pass was gated: %v", err)
+	}
+	// A store that cannot be read is a refusal, not "no seed prefix".
+	file := filepath.Join(t.TempDir(), "zpkg")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ZPKG_DIR", file)
+	if err := (&factory{}).refuseSeedRefs(install); err == nil || !strings.Contains(err.Error(), "cannot tell") {
+		t.Errorf("an unreadable store passed: %v", err)
 	}
 }

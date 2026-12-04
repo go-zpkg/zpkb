@@ -262,7 +262,8 @@ func TestStageSeedGlibcRefusals(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			r := newSeedGlibcRig(t)
 			c.arm(r)
-			_, err := stageSeedGlibc(r.o, r.zpkgDir, r.closure)
+			var err error
+			noPanic(t, func() { _, err = stageSeedGlibc(r.o, r.zpkgDir, r.closure) })
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want it to contain %q", err, c.want)
 			}
@@ -276,17 +277,24 @@ func TestStageSeedGlibcRefusals(t *testing.T) {
 // stageWithSeedStub drives the whole stageBuilder over the rig, with one stub in
 // /usr/bin whose target exists ONLY once the seed glibc is staged (the seed's
 // install lays it down), the way a first-pass binary's loader does.
-func stageWithSeedStub(t *testing.T, pass1 string) (*seedGlibcRig, []string, error) {
+func stageWithSeedStub(t *testing.T, pass1, mode string) (*seedGlibcRig, []string, error) {
 	t.Helper()
 	fakeStage(t)
 	r := newSeedGlibcRig(t)
+	if mode == "noprov" {
+		seedProvenance = func(string, string, string, string, string, string) (string, string, []byte, error) {
+			return "", "", nil, errors.New("not vouched for")
+		}
+	}
 	seedInstall := installFor
 	resolveClosureFor = func(map[string]string, string, string) ([]artifact.Resolved, error) { return r.closure, nil }
 	installFor = func(res artifact.Resolved, dir, osn, arch string) (bool, error) {
 		if res.Version.Variant == closureHash {
 			return false, nil // already on disk
 		}
-		touchFile(t, filepath.Join(dir, "seed-only", "bin", "tool"))
+		if mode != "notool" {
+			touchFile(t, filepath.Join(dir, "seed-only", "bin", "tool"))
+		}
 		return seedInstall(res, dir, osn, arch)
 	}
 	findLoaderFor = func(dir, arch string) string {
@@ -308,14 +316,14 @@ func stageWithSeedStub(t *testing.T, pass1 string) (*seedGlibcRig, []string, err
 }
 
 func TestStageBuilderAuditsStubsAfterTheSeedGlibcIsStaged(t *testing.T) {
-	_, _, err := stageWithSeedStub(t, ledgerHex)
+	_, _, err := stageWithSeedStub(t, ledgerHex, "")
 	if err != nil {
 		t.Fatalf("a stub whose loader is the seed's must pass once the seed is staged: %v", err)
 	}
 }
 
 func TestStageBuilderWithoutALedgerStillRefusesAStubWhoseTargetIsAbsent(t *testing.T) {
-	_, _, err := stageWithSeedStub(t, "")
+	_, _, err := stageWithSeedStub(t, "", "")
 	if err == nil || !strings.Contains(err.Error(), "stub targets") {
 		t.Fatalf("err = %v, want the stub audit to refuse", err)
 	}
@@ -336,5 +344,125 @@ func TestBuilderPass1LedgerFlag(t *testing.T) {
 				t.Errorf("rc=%d stderr=%q, want 2 and %q", rc, errb.String(), tc.want)
 			}
 		})
+	}
+}
+
+func TestStageBuilderStopsWhenTheSeedGlibcCannotBeStaged(t *testing.T) {
+	_, _, err := stageWithSeedStub(t, ledgerHex, "noprov")
+	if err == nil || !strings.Contains(err.Error(), "not vouched for") {
+		t.Fatalf("err = %v, want the seed glibc refusal", err)
+	}
+}
+
+func TestStageBuilderAuditsStubsAfterSeedingAndRefusesAnAbsentTarget(t *testing.T) {
+	_, _, err := stageWithSeedStub(t, ledgerHex, "notool")
+	if err == nil || !strings.Contains(err.Error(), "stub targets") {
+		t.Fatalf("err = %v, want the stub audit to refuse after the seed is staged", err)
+	}
+}
+
+// Each failure below must say what it is, not fall through to a later refusal
+// that happens to fit: the message is what tells the next reader which step broke.
+func TestStageSeedGlibcSaysWhichStepFailed(t *testing.T) {
+	t.Run("provenance that is not JSON", func(t *testing.T) {
+		r := newSeedGlibcRig(t)
+		seedProvenance = func(string, string, string, string, string, string) (string, string, []byte, error) {
+			return ledgerHex, "sha256:" + closureSum, []byte("not json"), nil
+		}
+		_, err := stageSeedGlibc(r.o, r.zpkgDir, r.closure)
+		if err == nil || !strings.Contains(err.Error(), "provenance") || strings.Contains(err.Error(), "no seed loader") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+	t.Run("a closure marker that cannot be read", func(t *testing.T) {
+		r := newSeedGlibcRig(t)
+		marker := filepath.Join(r.zpkgDir, "gnu.org/glibc", "v2.44.0-h"+closureHash, artifact.SeedMarkerName)
+		if err := os.WriteFile(marker, []byte("sha256:"+closureSum+"\n"), 0o444); err != nil {
+			t.Fatal(err)
+		}
+		denied(t, marker)
+		_, err := stageSeedGlibc(r.o, r.zpkgDir, r.closure)
+		if err == nil || strings.Contains(err.Error(), "install the seed") || len(r.installed) != 0 {
+			t.Fatalf("err = %v, installed = %v", err, r.installed)
+		}
+	})
+	t.Run("no scratch directory can be made", func(t *testing.T) {
+		r := newSeedGlibcRig(t)
+		parent := filepath.Dir(r.o.Root)
+		if err := os.Chmod(parent, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(parent, 0o755) })
+		if f, err := os.CreateTemp(parent, "probe"); err == nil {
+			f.Close()
+			t.Skip("permissions are not enforced here")
+		}
+		_, err := stageSeedGlibc(r.o, r.zpkgDir, r.closure)
+		if err == nil || len(r.installed) != 0 {
+			t.Fatalf("err = %v, installed = %v", err, r.installed)
+		}
+	})
+	t.Run("the seed resolves to the closure's own prefix", func(t *testing.T) {
+		r := newSeedGlibcRig(t)
+		pickSeedVersion = func(string, []string, string, string) (artifact.Ver, error) {
+			v := artifact.ParseVer("2.44.0")
+			v.Variant = closureHash
+			return v, nil
+		}
+		_, err := stageSeedGlibc(r.o, r.zpkgDir, r.closure)
+		if err == nil || !strings.Contains(err.Error(), "resolved to the closure's own prefix") {
+			t.Fatalf("err = %v", err)
+		}
+		if _, e := os.Stat(filepath.Join(r.zpkgDir, buildscript.BuildGlibcRecord)); e == nil {
+			t.Error("a record was written")
+		}
+	})
+	t.Run("the record cannot be written", func(t *testing.T) {
+		r := newSeedGlibcRig(t)
+		if err := os.MkdirAll(filepath.Join(r.zpkgDir, buildscript.BuildGlibcRecord), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_, err := stageSeedGlibc(r.o, r.zpkgDir, r.closure)
+		if err == nil || !strings.Contains(err.Error(), "record the build glibc") {
+			t.Fatalf("err = %v", err)
+		}
+	})
+}
+
+func TestFindSeedPrefixSaysWhatItCouldNotRead(t *testing.T) {
+	t.Run("a store whose name is a bad glob pattern", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "[zpkg")
+		_, err := findSeedPrefix(dir, seedSum)
+		if err == nil || strings.Contains(err.Error(), "no gnu.org/glibc prefix") {
+			t.Fatalf("err = %v, want the glob's own error", err)
+		}
+	})
+	t.Run("a marker that cannot be read", func(t *testing.T) {
+		zpkgDir, seed, _ := seedRefsStore(t)
+		denied(t, filepath.Join(seed, artifact.SeedMarkerName))
+		_, err := findSeedPrefix(zpkgDir, seedSum)
+		if err == nil || strings.Contains(err.Error(), "no gnu.org/glibc prefix") {
+			t.Fatalf("err = %v, want the read error, not 'not found'", err)
+		}
+	})
+}
+
+func TestDefaultSeedProvenanceSaysWhereItFailed(t *testing.T) {
+	old := sourceVerified
+	t.Cleanup(func() { sourceVerified = old })
+	sourceVerified = func(_, _, _, _, _ string) (string, [][]byte, []artifact.Referrer, error) {
+		return "", nil, nil, errors.New("registry down")
+	}
+	_, _, _, err := seedProvenance("oci://x/y", "gnu.org/glibc", "2.44.0", "linux", "x86_64", ledgerHex)
+	if err == nil || !strings.Contains(err.Error(), "cannot read or authenticate") || !strings.Contains(err.Error(), "registry down") {
+		t.Fatalf("err = %v", err)
+	}
+	// Read, but no signature vouches for it: a refusal, never an empty answer.
+	sourceVerified = func(_, _, _, _, _ string) (string, [][]byte, []artifact.Referrer, error) {
+		return "sha256:" + closureSum, nil, nil, nil
+	}
+	ledger, digest, prov, err := seedProvenance("oci://x/y", "gnu.org/glibc", "2.44.0", "linux", "x86_64", ledgerHex)
+	if err == nil || !strings.Contains(err.Error(), "no signature vouches") || ledger != "" || digest != "" || prov != nil {
+		t.Fatalf("got %q %q %q %v", ledger, digest, prov, err)
 	}
 }
