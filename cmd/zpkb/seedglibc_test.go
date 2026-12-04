@@ -200,6 +200,43 @@ func TestStageSeedGlibc(t *testing.T) {
 	}
 }
 
+// $ZPKG_DIST is a list and a pass's own, empty destination leads it: the
+// pass-1 glibc is read from whichever entry vouches for it, and when none does
+// every refusal is in the error.
+func TestStageSeedGlibcAsksEveryRegistryOfTheDistList(t *testing.T) {
+	r := newSeedGlibcRig(t)
+	good := seedProvenance
+	var asked []string
+	seedProvenance = func(dist, project, tag, osn, arch, want string) (string, string, []byte, error) {
+		asked = append(asked, dist)
+		if dist == "oci://empty.example/dest" {
+			return "", "", nil, errors.New("not found here")
+		}
+		return good(dist, project, tag, osn, arch, want)
+	}
+	r.o.Dist = "oci://empty.example/dest, oci://reg.example/packages, oci://never.example/after"
+	if _, err := stageSeedGlibc(r.o, r.zpkgDir, r.closure); err != nil {
+		t.Fatal(err)
+	}
+	if len(asked) != 2 || asked[0] != "oci://empty.example/dest" || asked[1] != "oci://reg.example/packages" {
+		t.Errorf("asked %v, want the first two in order and no more", asked)
+	}
+
+	r2 := newSeedGlibcRig(t)
+	seedProvenance = func(dist, _, _, _, _, _ string) (string, string, []byte, error) {
+		return "", "", nil, errors.New("no luck at " + dist)
+	}
+	r2.o.Dist = "oci://a.example/x oci://b.example/y"
+	_, err := stageSeedGlibc(r2.o, r2.zpkgDir, r2.closure)
+	if err == nil || !strings.Contains(err.Error(), "any of 2 registries") ||
+		!strings.Contains(err.Error(), "no luck at oci://a.example/x") || !strings.Contains(err.Error(), "no luck at oci://b.example/y") {
+		t.Fatalf("err = %v, want both refusals", err)
+	}
+	if len(r2.installed) != 0 {
+		t.Errorf("installed %v after a refusal", r2.installed)
+	}
+}
+
 func TestStageSeedGlibcWithoutALedgerDoesNothing(t *testing.T) {
 	r := newSeedGlibcRig(t)
 	r.o.Pass1Ledger = ""
