@@ -115,7 +115,7 @@ func TestTheFactoryFailsAnOutputThatNamesASeedPrefix(t *testing.T) {
 	f := testFactory(t, &out, dir)
 	t.Setenv("ZPKG_DIR", zpkgDir) // after testFactory, which points it at its own store
 	f.noPublish = true
-	f.buildOne(rec, "proj.org", "1.2.3")
+	noPanic(t, func() { f.buildOne(rec, "proj.org", "1.2.3") })
 	if !strings.Contains(out.String(), "names a seed path") || f.failed != 1 || f.ok != 0 {
 		t.Errorf("failed = %d, ok = %d\n%s", f.failed, f.ok, out.String())
 	}
