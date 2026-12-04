@@ -447,6 +447,17 @@ func TestFindSeedPrefixSaysWhatItCouldNotRead(t *testing.T) {
 	})
 }
 
+func TestBuildTagOfAddsTheBuildHashOnlyWhenKnown(t *testing.T) {
+	v := artifact.ParseVer("2.44.0")
+	if got := buildTagOf(v); got != v.Raw {
+		t.Errorf("without a variant: %q, want %q", got, v.Raw)
+	}
+	v.Variant = "abc"
+	if got := buildTagOf(v); got != v.Raw+"-habc" {
+		t.Errorf("with a variant: %q", got)
+	}
+}
+
 func TestDefaultSeedProvenanceSaysWhereItFailed(t *testing.T) {
 	old := sourceVerified
 	t.Cleanup(func() { sourceVerified = old })
@@ -457,11 +468,21 @@ func TestDefaultSeedProvenanceSaysWhereItFailed(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "cannot read or authenticate") || !strings.Contains(err.Error(), "registry down") {
 		t.Fatalf("err = %v", err)
 	}
+	// A signed seed-built artifact: the ledger, the digest and the provenance bytes.
+	o := seededOrigin()
+	d, p, refs := signedFixture(t, o)
+	sourceVerified = func(_, _, _, _, _ string) (string, [][]byte, []artifact.Referrer, error) {
+		return d, p, refs, nil
+	}
+	ledger, digest, prov, err := seedProvenance("oci://x/y", "gnu.org/glibc", "2.44.0", "linux", "x86_64", o.Seed)
+	if err != nil || ledger != o.Seed || digest != d || len(prov) == 0 {
+		t.Fatalf("got %q %q %d bytes, %v", ledger, digest, len(prov), err)
+	}
 	// Read, but no signature vouches for it: a refusal, never an empty answer.
 	sourceVerified = func(_, _, _, _, _ string) (string, [][]byte, []artifact.Referrer, error) {
 		return "sha256:" + closureSum, nil, nil, nil
 	}
-	ledger, digest, prov, err := seedProvenance("oci://x/y", "gnu.org/glibc", "2.44.0", "linux", "x86_64", ledgerHex)
+	ledger, digest, prov, err = seedProvenance("oci://x/y", "gnu.org/glibc", "2.44.0", "linux", "x86_64", ledgerHex)
 	if err == nil || !strings.Contains(err.Error(), "no signature vouches") || ledger != "" || digest != "" || prov != nil {
 		t.Fatalf("got %q %q %q %v", ledger, digest, prov, err)
 	}

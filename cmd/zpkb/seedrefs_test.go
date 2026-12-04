@@ -142,15 +142,13 @@ func noPanic(t *testing.T, fn func()) {
 // denied makes p unreadable for the test and restores it so TempDir can go.
 func denied(t *testing.T, p string) {
 	t.Helper()
+	if os.Geteuid() == 0 {
+		t.Skip("permissions are not enforced for root")
+	}
 	if err := os.Chmod(p, 0); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(p, 0o755) })
-	if _, err := os.ReadFile(p); err == nil {
-		if _, err := os.ReadDir(p); err == nil {
-			t.Skip("permissions are not enforced here (running as root?)")
-		}
-	}
 }
 
 func TestSeedPrefixesRefusesWhatItCannotRead(t *testing.T) {
