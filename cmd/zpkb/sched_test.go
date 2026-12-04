@@ -340,11 +340,11 @@ func TestShareFor(t *testing.T) {
 }
 
 func TestFactoryParallelAndBudget(t *testing.T) {
-	for _, c := range []struct{ requested, budget, want int }{
-		{0, 24, 4}, {0, 2, 2}, {0, 1, 1}, {7, 2, 7}, {1, 24, 1},
+	for _, c := range []struct{ requested, want int }{
+		{0, 1}, {1, 1}, {7, 7},
 	} {
-		if got := factoryParallel(c.requested, c.budget); got != c.want {
-			t.Errorf("factoryParallel(%d, %d) = %d, want %d", c.requested, c.budget, got, c.want)
+		if got := factoryParallel(c.requested); got != c.want {
+			t.Errorf("factoryParallel(%d) = %d, want %d", c.requested, got, c.want)
 		}
 	}
 	if got := factoryBudget(6); got != 6 {

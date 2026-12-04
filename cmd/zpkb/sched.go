@@ -268,14 +268,11 @@ func runSched(nodes []schedNode, opt schedOptions, h schedHooks) error {
 }
 
 // factoryParallel is the number of packages built at once when --parallel is not
-// given: min(4, the job budget). Independent packages only overlap their
-// configure and serial phases, so beyond a handful the shares get too thin to
-// pay for the extra memory.
-func factoryParallel(requested, budget int) int {
-	if requested > 0 {
-		return requested
-	}
-	return min(4, budget)
+// given: one. The edges the scheduler knows are the declared dependencies and
+// the toolchain every build environment holds; a tool installed with its own
+// runtime closure is not modelled, so concurrency is opt-in.
+func factoryParallel(requested int) int {
+	return max(1, requested)
 }
 
 // factoryBudget is the total number of jobs the run may use: --jobs, or one per

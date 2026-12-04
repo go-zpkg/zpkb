@@ -102,12 +102,14 @@ factory tests what it publishes once, and that is how an artifact which stopped
 working gets noticed afterwards.
 
 `zpkb factory --parallel N` builds up to N independent packages of the closure
-at once (`$PARALLEL`; default the smaller of 4 and the job budget; `1` is the
-sequential factory). `--jobs` is then the TOTAL `make -j` budget — 0 means one
+at once (`$PARALLEL`; opt-in: the default, `1`, is the sequential factory). `--jobs` is then the TOTAL `make -j` budget — 0 means one
 per CPU — and the running packages share it: a lone package gets all of it, four
 at once get a quarter each, so the machine is never oversubscribed. A package
 waits for the dependencies the closure walk found for it, and for the base
-toolchain (and `gnu.org/glibc` with `--libc=zpkx`) that every build uses; with
+toolchain, `llvm.org` (and with `--libc=zpkx` glibc, the kernel headers,
+binutils and libcxx) that every build uses. A tool installed with its own runtime
+closure that is not itself in the list is not modelled, which is why parallelism is
+opt-in. With
 `--parallel` above 1 a package that fails stops the packages that depend on it
 (they are recorded as failed, stage `dependency`) while independent packages
 carry on. Packages whose dependencies were not read (`--no-closure`) are only

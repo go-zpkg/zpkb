@@ -175,6 +175,21 @@ func TestListEdgesAddsTheAmbientToolchain(t *testing.T) {
 	}
 }
 
+func TestListEdgesAddsTheCompilerEnvironment(t *testing.T) {
+	tgt := target.Target{Platform: "linux", Arch: "x86-64"}
+	list := []string{"llvm.org", "kernel.org/linux-headers", "libcxx.llvm.org", "app"}
+	// llvm.org is in every Linux build's environment; the headers and libcxx
+	// only with --libc=zpkx.
+	plain := listEdges(list, map[string][]*pantry.Recipe{"llvm.org": nil, "kernel.org/linux-headers": nil, "libcxx.llvm.org": nil, "app": nil}, tgt, false)
+	if want := [][]int{nil, {0}, {0}, {0}}; !reflect.DeepEqual(plain.hard, want) {
+		t.Fatalf("hard = %v, want %v", plain.hard, want)
+	}
+	zpkx := listEdges(list, map[string][]*pantry.Recipe{"llvm.org": nil, "kernel.org/linux-headers": nil, "libcxx.llvm.org": nil, "app": nil}, tgt, true)
+	if want := [][]int{nil, {0}, {0, 1}, {0, 1, 2}}; !reflect.DeepEqual(zpkx.hard, want) {
+		t.Fatalf("zpkx hard = %v, want %v", zpkx.hard, want)
+	}
+}
+
 func TestListGraphOrderOnlyAndNodes(t *testing.T) {
 	g := listGraph{hard: [][]int{nil, {0}, {0, 1}}, soft: [][]int{nil, nil, {1}}}
 	got := listNodes([]string{"a", "a", "b"}, g)
@@ -231,7 +246,7 @@ func TestFactoryParallelReplaysInListOrder(t *testing.T) {
 		}
 		return nil
 	})
-	if code := h.run(t, "--parallel", "0", "--recipes", "a.org b.org c.org app.org", "--max-versions", "1"); code != 0 {
+	if code := h.run(t, "--parallel", "4", "--recipes", "a.org b.org c.org app.org", "--max-versions", "1"); code != 0 {
 		t.Fatalf("code = %d\n%s%s", code, h.out.String(), h.errb.String())
 	}
 	out := h.out.String()

@@ -250,8 +250,13 @@ func listEdges(list []string, read map[string][]*pantry.Recipe, tgt target.Targe
 	for _, spec := range build.BaseToolchain() {
 		ambient[depName(spec)] = true
 	}
+	// buildscript/wrapper.go adds +llvm.org to every Linux build, and under
+	// --libc=zpkx glibc, the kernel headers, binutils and libcxx as well.
+	ambient["llvm.org"] = true
 	if zpkxLibc {
-		ambient["gnu.org/glibc"] = true
+		for _, name := range []string{"gnu.org/glibc", "kernel.org/linux-headers", "gnu.org/binutils", "libcxx.llvm.org"} {
+			ambient[name] = true
+		}
 	}
 	g := listGraph{hard: make([][]int, len(list)), soft: make([][]int, len(list))}
 	for i, p := range list {
