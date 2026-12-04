@@ -159,7 +159,11 @@ func TestWrapLibcZpkxLinuxX86(t *testing.T) {
 		// a literal `v[0-9]*` in the flags reaches the linker and breaks the very
 		// first configure probe.
 		`bkresolve() { set +f; for d in $1; do case "$d" in *'*'*|*'['*) continue;; esac; printf '%s\n' "$d"; done | sort -V | tail -n1; }`,
-		`export ZPKB_GLIBC_PREFIX="$(bkresolve "$ZPKG_DIR/gnu.org/glibc/v[0-9]*")"`,
+		// The glibc prefix is the RECORDED one when the stager wrote a record, else
+		// the newest (glibcresolve_test.go runs these lines).
+		`export ZPKB_GLIBC_PREFIX="${_bkg:+$_bkg/}"`,
+		BuildGlibcFn,
+		BuildGlibcLibFn,
 		`export ZPKB_LIBCXX_PREFIX="$(bkresolve "$ZPKG_DIR/libcxx.llvm.org/v[0-9]*")"`,
 		// C: glibc sysroot + compiler-rt, no unwinder (exception-free C).
 		`export CFLAGS="-fPIC --sysroot="$ZPKB_GLIBC_PREFIX" -isystem "${ZPKB_GLIBC_PREFIX}include" -isystem "${ZPKB_KHDR_PREFIX}include" -B "$ZPKB_GLIBC_LIB" -L"$ZPKB_GLIBC_LIB"${ZPKB_LIBGCC:+ -L"$ZPKB_LIBGCC"} --rtlib=compiler-rt -fuse-ld=lld -Wno-unused-command-line-argument --unwindlib=none -Wno-implicit-function-declaration`,

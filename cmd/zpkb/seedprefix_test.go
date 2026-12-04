@@ -91,3 +91,32 @@ func TestTheFactoryFailsABuildFromASeedMarkedPrefixWhenUnseeded(t *testing.T) {
 		t.Errorf("unseeded build of a seed-marked prefix: failed = %d, ok = %d\n%s", f.failed, f.ok, out.String())
 	}
 }
+
+// The gate on the output is wired into the build: the same output that names a
+// seed prefix fails the project and publishes nothing.
+func TestTheFactoryFailsAnOutputThatNamesASeedPrefix(t *testing.T) {
+	zpkgDir, seed, _ := seedRefsStore(t)
+	t.Setenv("ZPKG_DIR", zpkgDir)
+	install := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(install, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeELFInterp(t, filepath.Join(install, "bin", "tool"), guestPath(seed, zpkgDir)+"/lib/glibc-2.44/ld-linux-x86-64.so.2")
+	prevBuild, prevPlan := factoryBuild, factoryPlan
+	factoryPlan = func(*build.Runner, *pantry.Recipe, string, string, target.Target) (build.Plan, error) {
+		return build.Plan{Version: "1.2.3"}, nil
+	}
+	factoryBuild = func(*build.Runner, build.Plan, *pantry.Recipe, string, target.Target, target.Target, string) (build.Result, error) {
+		return build.Result{Version: "1.2.3", Install: install, ArtifactPath: filepath.Join(install, "v1.2.3.tar.gz")}, nil
+	}
+	t.Cleanup(func() { factoryBuild, factoryPlan = prevBuild, prevPlan })
+	var out bytes.Buffer
+	rec, dir := parseRecipe(t, "versions:\n  - 1.2.3\nbuild: make\n")
+	f := testFactory(t, &out, dir)
+	t.Setenv("ZPKG_DIR", zpkgDir) // after testFactory, which points it at its own store
+	f.noPublish = true
+	noPanic(t, func() { f.buildOne(rec, "proj.org", "1.2.3") })
+	if !strings.Contains(out.String(), "names a seed path") || f.failed != 1 || f.ok != 0 {
+		t.Errorf("failed = %d, ok = %d\n%s", f.failed, f.ok, out.String())
+	}
+}
