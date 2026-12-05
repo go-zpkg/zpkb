@@ -325,6 +325,7 @@ zpkb builder --seed-from oci://ghcr.io/go-pkgx/packages --seed-ledger seed.jsonl
 - `STAGE-SONAME-UNRESOLVED`: a DT_NEEDED soname does not resolve on its binary's loader path.
 - `STAGE-SEED-GLIBC-UNSTAGED`: the exact seed glibc the pass-1 provenance names could not be staged.
 - `STAGE-SEED-REFERENCE`: an output names a seed prefix (emitted by `factory` on an output, not by staging).
+- `STAGE-ORIGIN-UNVERIFIED`: in a pass-2 rootfs (`--pass1-ledger-sha256`, optionally `--seed-ledger-sha256`), an installed artifact has no verified seed claim or its bytes differ from the signed artifact's. Pass 2 also makes the soname census fatal, as `--seed-from` does.
 
 ## Pinning every artifact a build needs: `sources`
 

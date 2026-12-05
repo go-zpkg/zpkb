@@ -183,3 +183,28 @@ pass (`--seed-ledger`) is not gated, and its outputs are never promotable.
 ```
 STAGE-SEED-REFERENCE file=bin/tool expected="no path under the seed prefix /zpkg/gnu.org/glibc/v2.44.0-hseed" rule="an output must not name a seed prefix in PT_INTERP, RUNPATH, RPATH, a symlink or its text" detail=PT_INTERP /zpkg/gnu.org/glibc/v2.44.0-hseed/lib/ld.so is under the seed prefix /zpkg/gnu.org/glibc/v2.44.0-hseed
 ```
+
+## STAGE-ORIGIN-UNVERIFIED
+
+**Refused:** in a seed-pass rootfs (`--pass1-ledger-sha256`), an installed
+artifact carries no verified seed claim, or its installed bytes are not the bytes
+of the signed artifact. `zpkb stagecheck` runs `zpkb origin --seeded --root
+<out>/zpkg` after staging and prints one line per offender, taken from origin's own
+message (seed pass 2z3: "43 of 43 artifacts are not verifiably seed-built").
+
+**Why:** the directory name is a claim the installer made, the signature is about
+a tarball. Pass 2 may only stand on artifacts a pass-1 signature vouches for, byte
+for byte; anything else is a rootfs nobody can account for.
+
+**Fix:** read the `detail=`: a missing or unsigned claim means the artifact was not
+built by the seed pass (rebuild it or drop it from the toolchain); a "now serves
+digest" or "differs from the artifact's" means the registry or the install moved
+since the claim was signed (reinstall). `--seed-ledger-sha256 <hex>` makes the
+check require that exact ledger; without it any verified seed claim is accepted.
+Needs the registry (`--dist`).
+
+**Example:**
+
+```
+STAGE-ORIGIN-UNVERIFIED file=zpkg expected="a verified seed claim for every installed artifact" rule="every artifact installed in a seed-pass rootfs must carry a verified seed claim and its installed bytes must be the signed artifact's" detail=gnu.org/glibc v2.44.0 (linux/x86-64): no signed seed claim
+```

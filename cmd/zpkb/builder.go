@@ -69,7 +69,10 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	// opt-in and the packages workflows never passed it. Seeding now implies it;
 	// an explicit --require-sonames=false still wins, so reporting stays one flag
 	// away for whoever wants only the census.
-	*requireSonames = requireSonamesFor(fs, *seedFrom != "", *requireSonames)
+	// Pass 2 (--pass1-ledger-sha256) is a seed pass too: seed pass 2z3 reported
+	// six unresolved sonames and went on, so the census is fatal there as well
+	// (STAGE-SONAME-UNRESOLVED).
+	*requireSonames = requireSonamesFor(fs, isSeedPass(*seedFrom, pass1), *requireSonames)
 	if *seedFrom == "" {
 		return runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, pass1, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
 	}
@@ -96,9 +99,15 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
+// isSeedPass says the rootfs belongs to a seed pass: it IS the seed (--seed-from,
+// pass 1) or it consumes a seed pass's outputs (--pass1-ledger-sha256, pass 2).
+func isSeedPass(seedFrom, pass1Ledger string) bool {
+	return seedFrom != "" || pass1Ledger != ""
+}
+
 // requireSonamesFor is the value --require-sonames takes once the command line
 // is parsed: what was given when the flag was given, else on exactly when the
-// rootfs is a seed.
+// rootfs belongs to a seed pass (seed-from, or pass1-ledger).
 func requireSonamesFor(fs *flag.FlagSet, seeded, given bool) bool {
 	explicit := false
 	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "require-sonames" })

@@ -122,10 +122,8 @@ func unDQ(s string) (string, bool) {
 // STAGE-INTERP-ABSENT), the stub, and what it needed.
 func stubRefusals(root string) []stageRefusal {
 	binDir := filepath.Join(root, "usr", "bin")
-	ents, err := os.ReadDir(binDir)
-	if err != nil {
-		return nil
-	}
+	// A missing usr/bin lists nothing: no stub, no refusal.
+	ents, _ := os.ReadDir(binDir)
 	var out []stageRefusal
 	for _, e := range ents {
 		if !e.Type().IsRegular() {
