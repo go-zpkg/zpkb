@@ -10,8 +10,8 @@ require (
 	github.com/apparentlymart/go-textseg/v17 v17.0.1 // indirect
 	github.com/go-attest/sign v0.3.0 // indirect
 	github.com/go-compressions/xz v0.3.1 // indirect
-	github.com/go-zpkg/artifact v0.99.0 // indirect
-	github.com/go-zpkg/zpkx v0.46.1 // indirect
+	github.com/go-zpkg/artifact v0.103.0 // indirect
+	github.com/go-zpkg/zpkx v0.46.2 // indirect
 	github.com/hashicorp/hcl/v2 v2.25.0 // indirect
 	github.com/klauspost/compress v1.20.4 // indirect
 	github.com/mitchellh/go-wordwrap v1.0.1 // indirect
