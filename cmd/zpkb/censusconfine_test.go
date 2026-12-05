@@ -411,3 +411,23 @@ func TestRootConfinedLookupsAnswerBothSidesOfTheirGuards(t *testing.T) {
 		t.Error("hasLib counted an absent name")
 	}
 }
+
+// Once the file bound is hit the census walks nothing more.
+func TestCensusScannerWalksNothingAfterTheBound(t *testing.T) {
+	prev := censusWalk
+	t.Cleanup(func() { censusWalk = prev })
+	walks := 0
+	censusWalk = func(root string, fn fs.WalkDirFunc) error { walks++; return prev(root, fn) }
+
+	c := loaderCensus{st: &censusState{}}
+	scan := c.scanner(stageOptions{})
+	scan(t.TempDir(), nil, nil)
+	if walks != 1 {
+		t.Fatalf("an open census walked %d times, want 1", walks)
+	}
+	c.st.stopped = true
+	scan(t.TempDir(), nil, nil)
+	if walks != 1 {
+		t.Errorf("a stopped census walked again (%d walks)", walks)
+	}
+}
