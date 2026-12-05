@@ -1256,10 +1256,10 @@ func (f *factory) matching(proj string, vers []string) []string {
 // is a range and must be listed.
 func exactPin(c string) (string, bool) {
 	c = strings.TrimSpace(c)
-	if len(c) < 2 || c[0] != '=' {
+	v, found := strings.CutPrefix(c, "=")
+	if !found || v == "" {
 		return "", false
 	}
-	v := c[1:]
 	for i := 0; i < len(v); i++ {
 		b := v[i]
 		ok := b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
