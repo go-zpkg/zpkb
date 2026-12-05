@@ -53,6 +53,58 @@ func TestRegistryOnlyRefusesAPinWithoutATag(t *testing.T) {
 	}
 }
 
+// A registry-only run refuses, before any network call, a project it would have
+// to resolve without an exact pin: a closure dependency, and a requested one.
+func TestRegistryOnlyRefusesAnUnpinnedProject(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args    []string
+		project string
+	}{
+		"closure dependency": {[]string{"--recipes", "app.org@=1.0"}, "lib.org"},
+		"requested project":  {[]string{"--recipes", "app.org@=1.0,lib.org"}, "lib.org"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newFactoryHarness(t)
+			writeClosureRecipe(t, h.pantry, "app.org", "dependencies:\n  lib.org: '*'\nversions:\n  github: a/app/tags\nbuild: make\n")
+			writeClosureRecipe(t, h.pantry, "lib.org", "versions:\n  github: a/lib/tags\nbuild: make\n")
+			factoryList = func(any) ([]versions.VersionTag, error) { t.Error("the upstream was listed"); return nil, nil }
+			factoryResolve = func(any, string) (string, string, error) { t.Error("a version was resolved"); return "", "", nil }
+			lock := writeTestLock(t, artifact.LockPin{Project: "app.org", Version: "1.0", Spec: "sha256:a", Tag: "v1.0"})
+			code := h.run(t, append(tc.args, "--offline", "--lock", lock)...)
+			if code != 2 {
+				t.Fatalf("code = %d, want 2; stderr = %s", code, h.errb.String())
+			}
+			for _, want := range []string{"OFFLINE-UNPINNED", tc.project, "docs/refusal-codes.md"} {
+				if !strings.Contains(h.errb.String(), want) {
+					t.Errorf("stderr lacks %q: %s", want, h.errb.String())
+				}
+			}
+			if len(h.built) != 0 {
+				t.Fatalf("built %v before refusing", h.built)
+			}
+		})
+	}
+}
+
+func TestCheckOfflineList(t *testing.T) {
+	tags := map[string]build.LockedTag{"a.org": {Version: "1.0", Tag: "v1.0"}}
+	if err := checkOfflineList([]string{"a.org"}, map[string]string{"a.org": "=1.0"}, tags); err != nil {
+		t.Errorf("a pinned, tagged project was refused: %v", err)
+	}
+	for name, pins := range map[string]map[string]string{
+		"absent": {"a.org": "=1.0"},
+		"range":  {"a.org": "=1.0", "b.org": "^1"},
+	} {
+		err := checkOfflineList([]string{"a.org", "b.org"}, pins, tags)
+		if err == nil || !strings.HasPrefix(err.Error(), "OFFLINE-UNPINNED: b.org ") {
+			t.Errorf("%s: err = %v", name, err)
+		}
+	}
+	if err := checkOfflineList([]string{"a.org"}, map[string]string{"a.org": "=1.1"}, tags); err == nil || !strings.HasPrefix(err.Error(), "PASS2-PIN-WITHOUT-TAG") {
+		t.Errorf("a pin for another version: %v", err)
+	}
+}
+
 // With every pin tagged the run starts, and the runner it builds with carries
 // the lock's tags and the registry-only switch down to Plan.
 func TestRegistryOnlyPassesTheLockTagsToThePlan(t *testing.T) {

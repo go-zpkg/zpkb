@@ -61,6 +61,22 @@ func TestALockTagThatDoesNotDeriveToTheVersionIsRefused(t *testing.T) {
 	}
 }
 
+// A strip rule that cannot be compiled leaves the tag unverifiable: refused with
+// the same code, naming the project, and the upstream is not listed.
+func TestALockTagCheckedAgainstAnInvalidStripRuleIsRefused(t *testing.T) {
+	tenv(t)
+	tgt := target.Target{Platform: "linux", Arch: "x86-64"}
+	r := okRunner("acme.org/tool", tgt)
+	r.ResolveVersion = failingResolve(t)
+	r.LockTags = map[string]LockedTag{"acme.org/tool": {Version: "1.2.3", Tag: "tool-1.2.3"}}
+	rec := okRecipe()
+	rec.Versions = tagRecipe("/(/")()
+	_, err := r.Plan(rec, "acme.org/tool", "=1.2.3", tgt)
+	if err == nil || !strings.HasPrefix(err.Error(), RefusalLockTagMismatch+": acme.org/tool: ") {
+		t.Fatalf("err = %v, want a %s refusal naming the project", err, RefusalLockTagMismatch)
+	}
+}
+
 func TestAnExactPinWithoutATagIsRefusedWhenRegistryOnly(t *testing.T) {
 	tenv(t)
 	tgt := target.Target{Platform: "linux", Arch: "x86-64"}

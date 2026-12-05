@@ -199,7 +199,9 @@ C++ products against a libc++ no pass published). See
 `zpkb lock` records, for each pin, the upstream tag its version resolved from,
 and `zpkb factory --lock` takes that tag for an exact pin instead of listing the
 upstream again. With `--offline` a pin without a recorded tag is refused
-(`PASS2-PIN-WITHOUT-TAG`) rather than resolved over the network, and a tag that
+(`PASS2-PIN-WITHOUT-TAG`) rather than resolved over the network, as is any
+project of the run with no exact pin, requested or from the closure
+(`OFFLINE-UNPINNED`), and a tag that
 does not derive to its version under the recipe's `strip:` rules is refused
 (`LOCK-TAG-MISMATCH`); both are documented in the same file.
 

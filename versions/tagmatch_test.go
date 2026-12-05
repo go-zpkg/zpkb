@@ -35,4 +35,9 @@ func TestTagMatchesVersion(t *testing.T) {
 	if _, err := TagMatchesVersion(map[string]any{"strip": "/(/"}, "a", "a"); err == nil {
 		t.Error("an invalid strip regex was accepted")
 	}
+	// In a list, an invalid block is an error even when a later block would match.
+	bad := []any{map[string]any{"strip": "/(/"}, map[string]any{"github": "a/b"}}
+	if ok, err := TagMatchesVersion(bad, "1.2.3", "1.2.3"); err == nil || ok {
+		t.Errorf("an invalid block in a list: %v, %v", ok, err)
+	}
 }

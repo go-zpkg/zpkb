@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 
@@ -28,6 +29,23 @@ func checkPinsHaveTags(pins map[string]string, tags map[string]build.LockedTag) 
 		}
 	}
 	return nil
+}
+
+// RefusalOfflineUnpinned is the stable code of a registry-only run that would
+// have to resolve a project it holds no exact pin for.
+const RefusalOfflineUnpinned = "OFFLINE-UNPINNED"
+
+// checkOfflineList refuses, before any network call, the first project of the
+// run (requested or closure) that a registry-only run could only resolve by
+// listing its upstream: one with no exact pin. A pinned one is then judged by
+// checkPinsHaveTags.
+func checkOfflineList(list []string, pins map[string]string, tags map[string]build.LockedTag) error {
+	for _, p := range list {
+		if c, ok := pins[p]; !ok || !strings.HasPrefix(c, "=") {
+			return fmt.Errorf("%s: %s has no exact pin (project@=X, or a --lock pin) and a registry-only run (--offline) never lists an upstream; see docs/refusal-codes.md", RefusalOfflineUnpinned, p)
+		}
+	}
+	return checkPinsHaveTags(pins, tags)
 }
 
 // lockTagsOf reads the version and upstream tag each pin of a lock recorded,

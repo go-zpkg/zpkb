@@ -56,6 +56,17 @@ Fix: regenerate the lock with `zpkb lock`, which records `tag = "..."` for each
 pin it resolved from the recipe, or drop `--offline`. A lock written before the
 tag field existed has no tags.
 
+## OFFLINE-UNPINNED
+
+`zpkb factory --offline` exits 2, before any network call, when the run would
+have to resolve a project that has no exact pin. That covers a requested project
+and a closure dependency alike (a dependency is resolved with `*` unless pinned).
+The message names the first such project, in run order. A mirror run
+(`--mirror-from`) resolves nothing and is not checked.
+
+Fix: pin the project (`project@=X`, or a `--lock` pin, with its tag), add it to
+the lock with `zpkb lock`, or drop `--offline`.
+
 ## LOCK-TAG-MISMATCH
 
 `zpkb factory` refuses a pin whose lock tag does not derive to the pinned
