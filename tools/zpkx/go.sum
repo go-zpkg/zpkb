@@ -12,10 +12,10 @@ github.com/go-compressions/xz v0.3.1 h1:z4U2wNrV71pgUvxkSlBuoZc7JCJ7d+Tb3tSjyMeG
 github.com/go-compressions/xz v0.3.1/go.mod h1:ZbYM2CbKR8SZzq6rqhqlWFnBaXrNhWwQyTSslnYQ0FU=
 github.com/go-test/deep v1.0.3 h1:ZrJSEWsXzPOxaZnFteGEfooLba+ju3FYIbOrS+rQd68=
 github.com/go-test/deep v1.0.3/go.mod h1:wGDj63lr65AM2AQyKZd/NYHGb0R+1RLqB8NKt3aSFNA=
-github.com/go-zpkg/artifact v0.99.0 h1:TgpMH+Eo0ry/cW+amH2uS/LRzAvSO8oj/Dsj+mp+104=
-github.com/go-zpkg/artifact v0.99.0/go.mod h1:MilO1Sb+8VuQXhDO93ptvi2pNPEUJTFLSYmbSiFJ9t4=
-github.com/go-zpkg/zpkx v0.46.1 h1:mcAo5IOchJjymOrmSu8ryzjsN4LhOrkebvdLbxTX3Cg=
-github.com/go-zpkg/zpkx v0.46.1/go.mod h1:Eewl7IpGzymgGvlEGwMThao919Bdp3bzqa2dI88iQxM=
+github.com/go-zpkg/artifact v0.103.0 h1:z7mN9jPqs1H+RZ2C58di7WViBe00HhxLPEd1OcnhYyU=
+github.com/go-zpkg/artifact v0.103.0/go.mod h1:MilO1Sb+8VuQXhDO93ptvi2pNPEUJTFLSYmbSiFJ9t4=
+github.com/go-zpkg/zpkx v0.46.2 h1:BM6rAoH37+MVziWRuF8xk32Pa3T8hh5NpqiSR3xcqn0=
+github.com/go-zpkg/zpkx v0.46.2/go.mod h1:efUlKia4fYiFXIJf5Jr6TOrBapmVbgXLVG3jb+jE9Jw=
 github.com/google/go-cmp v0.6.0 h1:ofyhxvXcZhMsU5ulbFiLKl/XBFqE1GSq7atu8tAmTRI=
 github.com/google/go-cmp v0.6.0/go.mod h1:17dUlkBOakJ0+DkrSSNjCkIjxS6bF9zb3elmeNGIjoY=
 github.com/hashicorp/hcl/v2 v2.25.0 h1:HmmQVYRny4MaBo4b20TjmL46wyuUxpnMWkPZ4+NTbWk=
