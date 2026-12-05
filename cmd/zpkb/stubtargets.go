@@ -117,15 +117,48 @@ func unDQ(s string) (string, bool) {
 	return "", false
 }
 
+// stubRefusals is the structured form of the audit: one refusal per stub that
+// cannot start, with its stable code (STAGE-STUB-TARGET-ABSENT or
+// STAGE-INTERP-ABSENT), the stub, and what it needed.
+func stubRefusals(root string) []stageRefusal {
+	binDir := filepath.Join(root, "usr", "bin")
+	ents, err := os.ReadDir(binDir)
+	if err != nil {
+		return nil
+	}
+	var out []stageRefusal
+	for _, e := range ents {
+		if !e.Type().IsRegular() {
+			continue
+		}
+		target, ok := stubTarget(filepath.Join(binDir, e.Name()))
+		if !ok {
+			continue
+		}
+		code, expected, why := stubTargetFinding(root, target)
+		if why == "" {
+			continue
+		}
+		out = append(out, stageRefusal{Code: code, File: "/usr/bin/" + e.Name(), Expected: expected, Detail: "-> " + target + ": " + why})
+	}
+	return out
+}
+
 // stubTargetProblem says why target cannot start inside root, or "".
 func stubTargetProblem(root, target string) string {
+	_, _, why := stubTargetFinding(root, target)
+	return why
+}
+
+// stubTargetFinding is stubTargetProblem with the code and the expected path.
+func stubTargetFinding(root, target string) (code, expected, why string) {
 	host, ok := resolveInRoot(root, target)
 	if !ok {
-		return "the target is absent from the rootfs"
+		return codeStubTargetAbsent, target, "the target is absent from the rootfs"
 	}
 	f, err := elf.Open(host)
 	if err != nil {
-		return "" // a script or another format: its own interpreter is its own business
+		return "", "", "" // a script or another format: its own interpreter is its own business
 	}
 	defer f.Close()
 	for _, p := range f.Progs {
@@ -137,10 +170,10 @@ func stubTargetProblem(root, target string) string {
 		raw, _ := io.ReadAll(io.LimitReader(p.Open(), 4096))
 		interp := strings.TrimRight(string(raw), "\x00")
 		if _, ok := resolveInRoot(root, interp); !ok {
-			return fmt.Sprintf("its loader %s is absent from the rootfs (the shell reports this as \"required file not found\")", interp)
+			return codeInterpAbsent, interp, fmt.Sprintf("its loader %s is absent from the rootfs (the shell reports this as \"required file not found\")", interp)
 		}
 	}
-	return ""
+	return "", "", ""
 }
 
 // maxLinkHops is the kernel's own bound on following symlinks (ELOOP at 40).

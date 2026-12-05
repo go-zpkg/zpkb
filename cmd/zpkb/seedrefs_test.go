@@ -223,7 +223,7 @@ func TestRefuseSeedReferencesRefusesASymlinkIntoTheSeed(t *testing.T) {
 		}
 	}
 	err := refuseSeedReferences(install, zpkgDir, []string{seed})
-	if err == nil || !strings.Contains(err.Error(), "abs: symlink") || !strings.Contains(err.Error(), "abs-host: symlink") {
+	if err == nil || !strings.Contains(err.Error(), "STAGE-SEED-REFERENCE file=abs expected=") || !strings.Contains(err.Error(), "STAGE-SEED-REFERENCE file=abs-host expected=") {
 		t.Errorf("err = %v, want both symlinks named", err)
 	}
 	// A dangling or relative link that stays inside the output is fine.
