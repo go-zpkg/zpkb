@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-zpkg/artifact"
 )
@@ -75,10 +76,20 @@ func compareInstalled(src bytesSource, t seedTarget, osn, arch, digest string) e
 	if staged != digest {
 		return fmt.Errorf("the pulled bytes hash to %s, the signature vouches for %s", staged, digest)
 	}
-	return unpackAndCompare(f, ext, t.path)
+	return unpackAndCompare(f, ext, t.project, t.path)
 }
 
-func unpackAndCompare(body io.Reader, ext, installed string) error {
+// unpackAndCompare unpacks an artifact and compares ITS PREFIX with installed.
+//
+// ⛔ An artifact is packed ROOTED AT THE STORE: its entries are
+// <project>/v<version>/…, and the installer (artifact.InstallFor) unpacks it
+// into a scratch directory and renames that one <project>/v<…> directory into
+// place as v<version>-h<hash>. Comparing the whole unpacked tree with the
+// installed prefix compared `gnu.org` with the inside of gnu.org/bash/v5.3-h…,
+// and the first real pass 2 (go-zpkg/packages run 47422979503) refused 43 of
+// 43 artifacts with "gnu.org is in the artifact but not installed". The test
+// tarballs were packed flat, so they agreed with the bug.
+func unpackAndCompare(body io.Reader, ext, project, installed string) error {
 	r, closeDec, err := artifact.Decompressor(ext, body)
 	if err != nil {
 		return err
@@ -92,7 +103,37 @@ func unpackAndCompare(body io.Reader, ext, installed string) error {
 	if err := artifact.Extract(tar.NewReader(r), ref, 0); err != nil {
 		return fmt.Errorf("cannot unpack the artifact to compare the installed bytes: %w", err)
 	}
-	return sameTree(ref, installed)
+	prefix, err := artifactPrefix(ref, project)
+	if err != nil {
+		return err
+	}
+	return sameTree(prefix, installed)
+}
+
+// artifactPrefix is the one <project>/v<…> directory an unpacked artifact holds,
+// chosen the way the installer chooses it (artifact extractedPrefix): the only
+// v-directory under <project>. None, or more than one, is a refusal — the
+// installer would not have installed either, so there is nothing to compare.
+func artifactPrefix(ref, project string) (string, error) {
+	dir := filepath.Join(ref, filepath.FromSlash(project))
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("the artifact holds no %s/ directory, so it cannot be the installed %s: %w", project, project, err)
+	}
+	var found string
+	for _, e := range ents {
+		if !e.IsDir() || !strings.HasPrefix(e.Name(), "v") {
+			continue
+		}
+		if found != "" {
+			return "", fmt.Errorf("the artifact holds two version directories under %s/ (%s and %s): which one was installed is ambiguous", project, found, e.Name())
+		}
+		found = e.Name()
+	}
+	if found == "" {
+		return "", fmt.Errorf("the artifact holds no %s/v<version> directory, so it cannot be the installed %s", project, project)
+	}
+	return filepath.Join(dir, found), nil
 }
 
 // walkRel calls fn with the path relative to root of every entry under it.

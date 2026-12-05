@@ -44,6 +44,104 @@ func TestSeedTargetsListsEveryProjectVersion(t *testing.T) {
 	}
 }
 
+// An installed tree holds directories of its own, and one may be named like a
+// version (libstdcxx's python/libstdcxx/v6, run 47422979503); a project segment
+// may be named like one too (pcre.org/v2). The install is the first version
+// directory that holds no version directory, and nothing inside it is a target.
+func TestSeedTargetsStopsAtTheInstallAndKeepsVersionNamedProjectSegments(t *testing.T) {
+	root := t.TempDir()
+	mkVersions(t, root,
+		"gnu.org/gcc/libstdcxx/v16.2.0-hab/share/gcc-16.2.0/python/libstdcxx/v6",
+		"pcre.org/v2/v10.44-hcd",
+		"gnu.org/glibc/v2.44.0-huygmob6pipxqlppx/lib/glibc-2.44",
+	)
+	got, err := seedTargets(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, g := range got {
+		names = append(names, g.project+"@"+g.version)
+	}
+	want := "gnu.org/gcc/libstdcxx@16.2.0-hab gnu.org/glibc@2.44.0-huygmob6pipxqlppx pcre.org/v2@10.44-hcd"
+	if strings.Join(names, " ") != want {
+		t.Fatalf("got %v, want %s", names, want)
+	}
+}
+
+func TestIsVersionDir(t *testing.T) {
+	for name, want := range map[string]bool{
+		"v1": true, "v12.0": true, "v16.2.0-hab": true, "v2.44.0-huygmob6pipxqlppx": true, "v1.0rc1": true,
+		"v8.dev": false, "v9.dev": false, "v": false, "x1.0": false, "v1..0": false, "v.1": false, "vx": false,
+	} {
+		if got := isVersionDir(name); got != want {
+			t.Errorf("isVersionDir(%q) = %v, want %v", name, got, want)
+		}
+	}
+}
+
+// A seed-marked prefix (the pass-1 seed glibc staged into the build
+// environment) is not asked of the pass-1 registry: it is accepted when a
+// verified provenance under the root names it with the digest its marker holds,
+// and refused otherwise.
+func TestOriginSeededRootJudgesASeedMarkedPrefixByTheProvenancesThatNameIt(t *testing.T) {
+	t.Setenv("ZPKG_VERIFY", "1")
+	root := t.TempDir()
+	mkVersions(t, root, "a.org/v1.0", "gnu.org/glibc/v2.44.0-hseed")
+	stubVerifiedBy(t, nil)
+	oldProv, oldMark := seedProvenance, seedPrefix
+	t.Cleanup(func() { seedProvenance, seedPrefix = oldProv, oldMark })
+	var asked []string
+	named := `{"predicate":{"buildDefinition":{"resolvedDependencies":[{"uri":"` + purlPrefix + `gnu.org/glibc@2.44.0","digest":{"sha256":"5eed"}}]}}}`
+	seedProvenance = func(dist, project, tag, osn, arch, want string) (string, string, []byte, error) {
+		asked = append(asked, project)
+		return "l", "sha256:d", []byte(named), nil
+	}
+	marker := "sha256:5eed"
+	seedPrefix = func(p string) (string, bool, error) {
+		if strings.Contains(p, "glibc") {
+			return marker, true, nil
+		}
+		return "", false, nil
+	}
+	installedBytes = func(string, seedTarget, string, string, string) error { return nil }
+	args := []string{"--platform", "linux/s390x", "--dist", "oci://x/y", "--seeded", "--root", root}
+	var out, errOut bytes.Buffer
+	if code := runOrigin(args, &out, &errOut); code != 0 {
+		t.Fatalf("a seed prefix a provenance names: %d %q", code, errOut.String())
+	}
+	if strings.Join(asked, " ") != "a.org" {
+		t.Errorf("the registry was asked about %v; the seed prefix must not be", asked)
+	}
+	for _, m := range []string{"sha256:0ther", ""} {
+		marker = m
+		errOut.Reset()
+		if code := runOrigin(args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "gnu.org/glibc 2.44.0-hseed") || !strings.Contains(errOut.String(), "no verified pass-1 provenance") {
+			t.Errorf("marker %q no provenance names: %d %q", m, code, errOut.String())
+		}
+	}
+	marker = "sha256:5eed"
+	seedPrefix = func(p string) (string, bool, error) {
+		if strings.Contains(p, "glibc") {
+			return "", true, errors.New("marker is a symlink")
+		}
+		return "", false, nil
+	}
+	errOut.Reset()
+	if code := runOrigin(args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "seed marker cannot be read") {
+		t.Errorf("an unreadable marker: %d %q", code, errOut.String())
+	}
+	// A provenance that does not parse vouches for nothing.
+	seedPrefix = func(string) (string, bool, error) { return "", false, nil }
+	seedProvenance = func(dist, project, tag, osn, arch, want string) (string, string, []byte, error) {
+		return "l", "sha256:d", []byte("{"), nil
+	}
+	errOut.Reset()
+	if code := runOrigin(args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "provenance") {
+		t.Errorf("an unparsable provenance: %d %q", code, errOut.String())
+	}
+}
+
 func TestSeedTargetsRefusesAnEmptyOrMissingRoot(t *testing.T) {
 	empty := t.TempDir()
 	if _, err := seedTargets(empty); err == nil || !strings.Contains(err.Error(), "nothing to verify") {

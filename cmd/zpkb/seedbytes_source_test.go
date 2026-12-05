@@ -14,8 +14,9 @@ import (
 	"github.com/go-zpkg/artifact"
 )
 
-// tarballOf packs the tree under root the way an artifact is packed.
-func tarballOf(t *testing.T, root string) []byte {
+// tarballOf packs the tree under root the way an artifact is packed: rooted at
+// the store, every entry under prefix (<project>/v<version>).
+func tarballOf(t *testing.T, root, prefix string) []byte {
 	t.Helper()
 	var buf bytes.Buffer
 	gz := gzip.NewWriter(&buf)
@@ -37,7 +38,7 @@ func tarballOf(t *testing.T, root string) []byte {
 		if err != nil {
 			return err
 		}
-		h.Name = filepath.ToSlash(rel)
+		h.Name = prefix + "/" + filepath.ToSlash(rel)
 		if err := tw.WriteHeader(h); err != nil {
 			return err
 		}
@@ -85,7 +86,7 @@ func TestCompareInstalledRefusesBytesThatAreNotTheVerifiedDigest(t *testing.T) {
 	ref, got := t.TempDir(), t.TempDir()
 	writeTree(t, ref)
 	writeTree(t, got)
-	swapped := fakeBytes{digest: "sha256:d", staged: "sha256:swapped", body: tarballOf(t, ref), ext: artifact.ExtTarGz}
+	swapped := fakeBytes{digest: "sha256:d", staged: "sha256:swapped", body: tarballOf(t, ref, "a.org/v1.0"), ext: artifact.ExtTarGz}
 	tg := seedTarget{path: got, project: "a.org", version: "1.0"}
 	if err := compareInstalled(swapped, tg, "linux", "x86-64", "sha256:d"); err == nil || !strings.Contains(err.Error(), "pulled bytes") {
 		t.Errorf("a tag re-pointed between the digest read and the pull: %v", err)
@@ -96,7 +97,7 @@ func TestCompareInstalledReadsTheSignedArtifactAndComparesItsBytes(t *testing.T)
 	ref, got := t.TempDir(), t.TempDir()
 	writeTree(t, ref)
 	writeTree(t, got)
-	body := tarballOf(t, ref)
+	body := tarballOf(t, ref, "a.org/v1.0")
 	tg := seedTarget{path: got, project: "a.org", version: "1.0"}
 	ok := fakeBytes{digest: "sha256:d", body: body, ext: artifact.ExtTarGz}
 
@@ -126,18 +127,59 @@ func TestCompareInstalledReadsTheSignedArtifactAndComparesItsBytes(t *testing.T)
 	}
 }
 
+// The artifact is rooted at the store (gnu.org/bash/v5.3/…) and the installed
+// prefix is the inside of one version (…/gnu.org/bash/v5.3-h<hash>): the
+// comparison is between the artifact's PREFIX and the install, for a project
+// whose name carries slashes, under a version directory named differently from
+// the install's.
+func TestUnpackAndCompareComparesTheArtifactPrefixNotItsRoot(t *testing.T) {
+	ref, got := t.TempDir(), t.TempDir()
+	writeTree(t, ref)
+	writeTree(t, got)
+	for _, project := range []string{"gnu.org/bash", "curl.se/ca-certs", "github.com/besser82/libxcrypt", "zlib.net"} {
+		body := tarballOf(t, ref, project+"/v1.0")
+		if err := unpackAndCompare(bytes.NewReader(body), artifact.ExtTarGz, project, got); err != nil {
+			t.Errorf("%s: a matching install was refused: %v", project, err)
+		}
+	}
+	// Packed under another project: nothing to compare.
+	body := tarballOf(t, ref, "other.org/tool/v1.0")
+	if err := unpackAndCompare(bytes.NewReader(body), artifact.ExtTarGz, "gnu.org/bash", got); err == nil || !strings.Contains(err.Error(), "holds no gnu.org/bash/ directory") {
+		t.Errorf("an artifact of another project: %v", err)
+	}
+	// A project directory with no version below it.
+	body = tarballOf(t, ref, "gnu.org/bash/share")
+	if err := unpackAndCompare(bytes.NewReader(body), artifact.ExtTarGz, "gnu.org/bash", got); err == nil || !strings.Contains(err.Error(), "holds no gnu.org/bash/v<version>") {
+		t.Errorf("no version directory: %v", err)
+	}
+	// Two versions in one artifact: the installer would not choose, nor do we.
+	two := t.TempDir()
+	for _, v := range []string{"gnu.org/bash/v1.0", "gnu.org/bash/v2.0"} {
+		writeTree(t, filepath.Join(two, filepath.FromSlash(v)))
+	}
+	body = tarballOf(t, two, ".")
+	if err := unpackAndCompare(bytes.NewReader(body), artifact.ExtTarGz, "gnu.org/bash", got); err == nil || !strings.Contains(err.Error(), "two version directories") {
+		t.Errorf("two version directories: %v", err)
+	}
+	// The flat packing the old tests used is refused: it is not an artifact.
+	body = tarballOf(t, ref, ".")
+	if err := unpackAndCompare(bytes.NewReader(body), artifact.ExtTarGz, "gnu.org/bash", got); err == nil {
+		t.Error("a flat tarball was compared as if it were rooted at the store")
+	}
+}
+
 func TestUnpackAndCompareRefusals(t *testing.T) {
-	if err := unpackAndCompare(strings.NewReader("x"), ".bogus", t.TempDir()); err == nil {
+	if err := unpackAndCompare(strings.NewReader("x"), ".bogus", "a.org", t.TempDir()); err == nil {
 		t.Error("an unknown codec must be refused")
 	}
-	if err := unpackAndCompare(strings.NewReader("not gzip"), artifact.ExtTarGz, t.TempDir()); err == nil {
+	if err := unpackAndCompare(strings.NewReader("not gzip"), artifact.ExtTarGz, "a.org", t.TempDir()); err == nil {
 		t.Error("garbage must be refused")
 	}
 	var junk bytes.Buffer
 	jz := gzip.NewWriter(&junk)
 	jz.Write(bytes.Repeat([]byte("not a tar header "), 100))
 	jz.Close()
-	if err := unpackAndCompare(&junk, artifact.ExtTarGz, t.TempDir()); err == nil || !strings.Contains(err.Error(), "cannot unpack") {
+	if err := unpackAndCompare(&junk, artifact.ExtTarGz, "a.org", t.TempDir()); err == nil || !strings.Contains(err.Error(), "cannot unpack") {
 		t.Errorf("a stream that is not a tar: %v", err)
 	}
 	var empty bytes.Buffer
@@ -148,7 +190,7 @@ func TestUnpackAndCompareRefusals(t *testing.T) {
 	t.Setenv("TMPDIR", filepath.Join(t.TempDir(), "absent"))
 	t.Setenv("TMP", filepath.Join(t.TempDir(), "absent"))
 	t.Setenv("TEMP", filepath.Join(t.TempDir(), "absent"))
-	if err := unpackAndCompare(bytes.NewReader(bad), artifact.ExtTarGz, t.TempDir()); err == nil {
+	if err := unpackAndCompare(bytes.NewReader(bad), artifact.ExtTarGz, "a.org", t.TempDir()); err == nil {
 		t.Error("no scratch directory must be refused")
 	}
 }
