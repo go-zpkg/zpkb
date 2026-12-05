@@ -110,12 +110,12 @@ func dirInRoot(root, host string) (string, bool) {
 	if !ok {
 		return "", false
 	}
-	h, ok := resolveInRoot(root, g)
-	if !ok {
-		return "", false
-	}
+	h, found := resolveInRoot(root, g)
 	st, err := os.Stat(h)
-	return h, err == nil && st.IsDir()
+	if found && err == nil && st.IsDir() {
+		return h, true
+	}
+	return "", false
 }
 
 // loaderBase are the directories that hold libc.so.6 (a file or a link).
@@ -172,12 +172,9 @@ func hasLib(root, dir, name string) bool {
 	if !ok {
 		return false
 	}
-	h, ok := resolveInRoot(root, path.Join(g, name))
-	if !ok {
-		return false
-	}
+	h, found := resolveInRoot(root, path.Join(g, name))
 	st, err := os.Lstat(h)
-	return err == nil && !st.IsDir()
+	return found && err == nil && !st.IsDir()
 }
 
 // loaderCensus is what the loader would not find. needed and unresolved map a

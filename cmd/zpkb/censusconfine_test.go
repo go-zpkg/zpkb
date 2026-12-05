@@ -431,3 +431,27 @@ func TestCensusScannerWalksNothingAfterTheBound(t *testing.T) {
 		t.Errorf("a stopped census walked again (%d walks)", walks)
 	}
 }
+
+// A directory outside the root is not read as the root itself: the library of
+// the same name that the root holds does not answer for the host's directory.
+func TestHasLibOutsideTheRootIsAbsentEvenIfTheRootHoldsTheName(t *testing.T) {
+	parent := t.TempDir()
+	root := filepath.Join(parent, "rootfs")
+	outside := filepath.Join(parent, "outside")
+	for _, d := range []string{root, outside} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, d := range []string{root, outside} {
+		if err := os.WriteFile(filepath.Join(d, "libx.so.1"), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !hasLib(root, root, "libx.so.1") {
+		t.Error("hasLib missed a library at the root")
+	}
+	if hasLib(root, outside, "libx.so.1") {
+		t.Error("hasLib answered for a directory outside the root")
+	}
+}
