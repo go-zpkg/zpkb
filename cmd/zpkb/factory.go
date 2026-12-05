@@ -1260,16 +1260,13 @@ func exactPin(c string) (string, bool) {
 	if !found || v == "" {
 		return "", false
 	}
-	for i := 0; i < len(v); i++ {
-		b := v[i]
-		ok := b >= '0' && b <= '9' || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
+	for i, b := range []byte(v) {
+		digit := b >= '0' && b <= '9'
+		ok := digit || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
 			b == '.' || b == '_' || b == '+' || b == '-'
-		if !ok {
+		if !ok || i == 0 && !digit {
 			return "", false
 		}
-	}
-	if v[0] < '0' || v[0] > '9' {
-		return "", false
 	}
 	return v, true
 }
