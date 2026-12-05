@@ -157,6 +157,7 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		"build exactly the versions a `bk lock` file pins, every pin and not just its roots. "+
 			"Takes precedence over --recipes and --recipes-file: a lock is the whole set")
 	recipes := fs.String("recipes", envOr("RECIPES", ""), `space-separated projects to build (default: --recipes-file). A word may carry its own version constraint after "@" — "cmake.org@=4.4.2" pins that project alone, which is what closing one index gap needs; --versions applies to every requested project at once`)
+	offline := fs.Bool("offline", envBool("OFFLINE"), "registry-only run: never list an upstream's versions. An exact pin takes the upstream tag the --lock recorded; a pin with no recorded tag is REFUSED (PASS2-PIN-WITHOUT-TAG, docs/refusal-codes.md) instead of falling back to the network")
 	recipesFile := fs.String("recipes-file", "recipes.txt", "file listing one project per line (# comments allowed)")
 	noClosure := fs.Bool("no-closure", envBool("NO_CLOSURE"), "build ONLY the requested projects, not their dependency closure. For a repair run, where the dependencies are already published and rebuilding them at their newest upstream version starves the targets behind them")
 	pantryDir := fs.String("recipe-dir", envOr("RECIPE_DIR", "recipes"), "pantry checkout to build from")
@@ -424,6 +425,17 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 			pins[p] = c
 		}
 	}
+	lockTags, err := lockTagsOf(*lockFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "factory:", err)
+		return 1
+	}
+	if *offline {
+		if err := checkPinsHaveTags(pins, lockTags); err != nil {
+			fmt.Fprintln(stderr, "factory:", err)
+			return 2
+		}
+	}
 
 	// The closure is what makes a first fill work: build a package's
 	// dependencies before it, so a consumer finds them in the registry too. It
@@ -465,6 +477,8 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 	runner.LibcMode = *libc
 	runner.Glibc = *glibc
 	runner.Bootstrap = *bootstrap
+	runner.RequireLockTag = *offline
+	runner.LockTags = lockTags
 	sovereignState, why := sovereignClaim(*libc, *bootstrap, sovereignRoot)
 	if *mirrorFrom != "" {
 		// A mirror compiles nothing, so what THIS machine measured about itself

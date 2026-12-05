@@ -78,7 +78,7 @@ func resolveLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Targ
 			unresolved = append(unresolved, fmt.Sprintf("%s (no recipe: %v)", proj, err))
 			continue
 		}
-		v, _, err := versions.Resolve(r.Versions, rootPins[proj])
+		v, resolvedTag, err := versions.Resolve(r.Versions, rootPins[proj])
 		if err != nil || v == "" {
 			unresolved = append(unresolved, fmt.Sprintf("%s (%v)", proj, err))
 			continue
@@ -96,7 +96,17 @@ func resolveLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Targ
 				unresolved = append(unresolved, fmt.Sprintf("%s (nothing published for %s: %v)", proj, tgt.Slug(), perr))
 				continue
 			}
+			if pv != v {
+				// The tag belongs to the recipe's version, not to the
+				// published one this lock pins instead.
+				resolvedTag = ""
+			}
 			v = pv
+		}
+		// A tag that ReadLock would refuse is not recorded: the lock must
+		// stay readable, and an absent tag only costs a listing.
+		if artifact.ValidateLockTag(resolvedTag) != nil {
+			resolvedTag = ""
 		}
 		// The recipes the closure itself read. Not re-read: the walk already
 		// has them, and a project whose recipes do not load never reaches
@@ -108,7 +118,7 @@ func resolveLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Targ
 			continue
 		}
 		hashes[proj] = sh
-		pins = append(pins, lockedPin{Project: proj, Version: v, Spec: sh})
+		pins = append(pins, lockedPin{Project: proj, Version: v, Spec: sh, Tag: resolvedTag})
 	}
 	// Sorted, not closure order: a lock is a SET of facts and is read as a
 	// diff. Topological order changes when an unrelated dependency moves, and

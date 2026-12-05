@@ -196,6 +196,13 @@ projects the wrapper puts in every build's environment (seed pass 1z linked its
 C++ products against a libc++ no pass published). See
 [`docs/refusal-codes.md`](docs/refusal-codes.md).
 
+`zpkb lock` records, for each pin, the upstream tag its version resolved from,
+and `zpkb factory --lock` takes that tag for an exact pin instead of listing the
+upstream again. With `--offline` a pin without a recorded tag is refused
+(`PASS2-PIN-WITHOUT-TAG`) rather than resolved over the network, and a tag that
+does not derive to its version under the recipe's `strip:` rules is refused
+(`LOCK-TAG-MISMATCH`); both are documented in the same file.
+
 ⛔ **A tool that does not go through the compiler driver sees none of this.**
 The sysroot, the `-isystem` dirs and the runtime choice reach a build through
 `cc` — the shim that re-execs `$ZPKB_CC` — or through `$CC`. **bindgen** drives

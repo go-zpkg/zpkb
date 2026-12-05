@@ -39,3 +39,35 @@ passes the plan and is first refused here, at the fetch. Other fetch failures
 (5xx, transport, checksum) keep their own messages.
 
 Fix: correct the pin or the lock; the version named does not exist upstream.
+
+## PASS2-PIN-WITHOUT-TAG
+
+`zpkb factory --offline` exits 2, before building anything, when an exact pin
+(`project@=X`, or a `--lock` pin) has no upstream tag recorded in the lock for
+that version. The message names the project and the version.
+
+A registry-only run does not list an upstream, so it cannot learn which tag a
+pinned version came from, and the tag is what a download URL
+(`{{version.tag}}`) needs. It never falls back to the network: that would turn
+an offline run into one that works until a host is unreachable. An exact pin
+whose lock entry carries a tag skips the upstream listing entirely.
+
+Fix: regenerate the lock with `zpkb lock`, which records `tag = "..."` for each
+pin it resolved from the recipe, or drop `--offline`. A lock written before the
+tag field existed has no tags.
+
+## LOCK-TAG-MISMATCH
+
+`zpkb factory` refuses a pin whose lock tag does not derive to the pinned
+version under the recipe's own `versions:` rules: the tag with each `strip:`
+pattern removed, a dashed CalVer rewritten to dotted form and a leading `v`
+dropped must equal the version. The message names the project, the version and
+the tag.
+
+The lock's spec hash covers the recipe and the version but not the tag, so a
+tag edited by hand, or left over from another version, would otherwise be
+fetched for whatever version the lock names. A recipe that lists GitHub release
+display names (`github: owner/repo/releases`) has no tag derivable from the
+version offline and is not checked.
+
+Fix: regenerate the lock, or correct the tag.
