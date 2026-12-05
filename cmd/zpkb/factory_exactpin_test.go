@@ -32,7 +32,7 @@ func TestExactPin(t *testing.T) {
 			t.Errorf("exactPin(%q) = %q,%v; want %q", in, got, ok, want)
 		}
 	}
-	for _, in := range []string{"", "=", "1.2.3", "^3", "~3.1", ">=2", "=1.2.*", "=1 =2", "=>1", "=1.0,<2", "=v1", "=1|2"} {
+	for _, in := range []string{"", "=", "1.2.3", "^3", "~3.1", ">=2", "=1.2.*", "=1 =2", "=>1", "=1.0,<2", "=v1", "=1|2", "=1.x", "=1.X.3"} {
 		if got, ok := exactPin(in); ok {
 			t.Errorf("exactPin(%q) = %q; want not exact", in, got)
 		}
@@ -102,6 +102,22 @@ func TestExactPinStillHeldByPinToDependents(t *testing.T) {
 		demands: map[string][]string{"x.org/y": {"^3"}}, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
 	if got, err := f.versionsFor(&pantry.Recipe{}, "x.org/y", true, 0); err != nil || !reflect.DeepEqual(got, []string{"3.1"}) {
 		t.Fatalf("satisfied: %v, %v", got, err)
+	}
+}
+
+// --versions "=1.x" is a wildcard, not a pin: it lists the upstream.
+func TestWildcardVersionsFlagIsNotAnExactPin(t *testing.T) {
+	listed := 0
+	old := factoryList
+	factoryList = func(any) ([]versions.VersionTag, error) {
+		listed++
+		return []versions.VersionTag{{Version: "1.5"}, {Version: "2.0"}}, nil
+	}
+	t.Cleanup(func() { factoryList = old })
+	f := &factory{want: "=1.x", stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	_, _ = f.versionsFor(&pantry.Recipe{}, "p", true, 0)
+	if listed != 1 {
+		t.Fatalf("listed %d times, want 1: =1.x was treated as an exact pin", listed)
 	}
 }
 

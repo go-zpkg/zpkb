@@ -1285,13 +1285,8 @@ func exactPin(c string) (string, bool) {
 	if !found || v == "" {
 		return "", false
 	}
-	for i, b := range []byte(v) {
-		digit := b >= '0' && b <= '9'
-		ok := digit || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
-			b == '.' || b == '_' || b == '+' || b == '-'
-		if !ok || i == 0 && !digit {
-			return "", false
-		}
+	if artifact.ValidateExactVersion(v) != nil {
+		return "", false
 	}
 	return v, true
 }
