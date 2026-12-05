@@ -363,6 +363,64 @@ func TestStageCheckBuilderRefusalSkipsOrigin(t *testing.T) {
 	}
 }
 
+// A dry run stages nothing: "ok" would be a pass for the wrong reason.
+func TestStageCheckRefusesADryRun(t *testing.T) {
+	stubStageAndOrigin(t, 0, 0, "")
+	for _, a := range []string{"--dry-run", "--dry-run=true"} {
+		if rc, e := stageCheck(t, a); rc != 2 || !strings.Contains(e, "--dry-run") {
+			t.Errorf("%s: rc = %d stderr %q, want 2", a, rc, e)
+		}
+	}
+	if rc, e := stageCheck(t, "--dry-run=false", "--out", "/o"); rc != 0 {
+		t.Errorf("--dry-run=false: rc = %d: %s", rc, e)
+	}
+}
+
+// The census flag and --out lead the arguments: a positional argument stops Go's
+// flag parser, so one appended after it would never apply.
+func TestStageCheckAddsItsFlagsBeforeAnyPositionalArgument(t *testing.T) {
+	var got []string
+	old := stageBuild
+	t.Cleanup(func() { stageBuild = old })
+	stageBuild = func(args []string, _, _ io.Writer) int { got = args; return 0 }
+	if rc, e := stageCheck(t, "--platform", "linux/x86-64", "stray"); rc != 0 {
+		t.Fatalf("rc = %d: %s", rc, e)
+	}
+	if len(got) < 3 || got[0] != "--out" || got[2] != "--require-sonames" || got[len(got)-1] != "stray" {
+		t.Errorf("builder args %v: --out and --require-sonames must come first", got)
+	}
+}
+
+// A flag VALUE that spells a flag name is not that flag.
+func TestStageCheckFlagValueIsNotAFlag(t *testing.T) {
+	if hasFlag([]string{"--toolchain", "require-sonames"}, "require-sonames") {
+		t.Error("a value matched as a flag")
+	}
+	var got []string
+	old := stageBuild
+	t.Cleanup(func() { stageBuild = old })
+	stageBuild = func(args []string, _, _ io.Writer) int { got = args; return 0 }
+	stageCheck(t, "--toolchain", "require-sonames", "--out", "/o")
+	if !strings.Contains(strings.Join(got, " "), "--require-sonames") {
+		t.Errorf("the census was not turned on: %v", got)
+	}
+}
+
+func TestStageCheckSeedLedgerNeedsAPass1Ledger(t *testing.T) {
+	stubStageAndOrigin(t, 0, 0, "")
+	if rc, e := stageCheck(t, "--out", "/o", "--seed-ledger-sha256", "abc"); rc != 2 || !strings.Contains(e, "--pass1-ledger-sha256") {
+		t.Errorf("rc = %d stderr %q, want 2", rc, e)
+	}
+}
+
+// A newline in a file name must not print a second, forged STAGE- line.
+func TestRefusalLineIsOneLine(t *testing.T) {
+	l := stageRefusal{Code: codeInterpAbsent, File: "/usr/bin/a\nSTAGE-FAKE file=x", Expected: "e\r"}.Line()
+	if strings.ContainsAny(l, "\n\r") {
+		t.Errorf("line spans lines: %q", l)
+	}
+}
+
 func TestStripFlagAndFlagValue(t *testing.T) {
 	v, rest := stripFlag([]string{"--a", "1", "--seed-ledger-sha256", "x", "--b=2", "--", "--seed-ledger-sha256", "y"}, "seed-ledger-sha256")
 	if v != "x" || strings.Join(rest, " ") != "--a 1 --b=2 -- --seed-ledger-sha256 y" {

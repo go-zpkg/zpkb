@@ -75,7 +75,7 @@ func (r stageRefusal) Line() string {
 
 // field quotes a value that holds a space or a quote, so a line splits on spaces.
 func field(s string) string {
-	if strings.ContainsAny(s, " \t\"") {
+	if strings.ContainsAny(s, " \t\"\n\r") {
 		return strconv.Quote(s)
 	}
 	return s
