@@ -60,12 +60,68 @@ func wantDetailIfDocumented(t *testing.T, code, line string) {
 		if !strings.HasPrefix(l, code+" file=") {
 			continue
 		}
-		if strings.Contains(l, " detail=") && !strings.Contains(line, " detail=") {
-			t.Errorf("%s is documented with a detail= but printed without one: %s", code, line)
+		doc, got := lineFields(l), lineFields(line)
+		if _, ok := doc["detail"]; ok {
+			if v, ok := got["detail"]; !ok || v == "" {
+				t.Errorf("%s is documented with a detail= but printed without one: %s", code, line)
+			}
+		}
+		// The documented SHAPE of each field is the contract: a file the docs show
+		// as an absolute path is printed as one (review of #593: the docs said
+		// file=zpkg and the program printed file=/zpkg).
+		for _, k := range []string{"file", "expected"} {
+			if dk, gk := valueKind(doc[k]), valueKind(got[k]); dk != gk {
+				t.Errorf("%s: %s= is documented as %s (%q) but printed as %s (%q)", code, k, dk, doc[k], gk, got[k])
+			}
 		}
 		return
 	}
 	t.Errorf("%s has no example line in docs/stagecheck.md", code)
+}
+
+// lineFields reads the key=value fields of a refusal line: a value is a quoted
+// string or runs to the next space, and detail= takes the rest of the line.
+func lineFields(line string) map[string]string {
+	out := map[string]string{}
+	rest := line
+	if i := strings.IndexByte(rest, ' '); i >= 0 {
+		rest = rest[i+1:]
+	}
+	for rest != "" {
+		k, v, ok := strings.Cut(rest, "=")
+		if !ok || strings.Contains(k, " ") {
+			break
+		}
+		switch {
+		case k == "detail":
+			out[k], rest = v, ""
+		case strings.HasPrefix(v, `"`):
+			q, err := strconv.QuotedPrefix(v)
+			if err != nil {
+				return out
+			}
+			out[k], _ = strconv.Unquote(q)
+			rest = strings.TrimPrefix(v[len(q):], " ")
+		default:
+			val, tail, _ := strings.Cut(v, " ")
+			out[k], rest = val, tail
+		}
+	}
+	return out
+}
+
+// valueKind classifies a field value: an absolute path, a relative one, a
+// sentence (it holds a space), or absent.
+func valueKind(v string) string {
+	switch {
+	case v == "":
+		return "absent"
+	case strings.Contains(v, " "):
+		return "a sentence"
+	case strings.HasPrefix(v, "/") || filepath.IsAbs(v):
+		return "an absolute path"
+	}
+	return "a bare word or relative path"
 }
 
 func TestStageCheckPassesACleanRootfs(t *testing.T) {
@@ -400,18 +456,65 @@ func TestStageCheckRefusesADryRun(t *testing.T) {
 	}
 }
 
-// The census flag and --out lead the arguments: a positional argument stops Go's
-// flag parser, so one appended after it would never apply.
-func TestStageCheckAddsItsFlagsBeforeAnyPositionalArgument(t *testing.T) {
+// The census flag and --out lead the arguments.
+func TestStageCheckAddsItsFlagsFirst(t *testing.T) {
 	var got []string
 	old := stageBuild
 	t.Cleanup(func() { stageBuild = old })
 	stageBuild = func(args []string, _, _ io.Writer) int { got = args; return 0 }
-	if rc, e := stageCheck(t, "--platform", "linux/x86-64", "stray"); rc != 0 {
+	if rc, e := stageCheck(t, "--platform", "linux/x86-64"); rc != 0 {
 		t.Fatalf("rc = %d: %s", rc, e)
 	}
-	if len(got) < 3 || got[0] != "--out" || got[2] != "--require-sonames" || got[len(got)-1] != "stray" {
+	if len(got) < 3 || got[0] != "--out" || got[2] != "--require-sonames" {
 		t.Errorf("builder args %v: --out and --require-sonames must come first", got)
+	}
+}
+
+// ⛔ review of #593 (D1): `--dry-run false` is the boolean --dry-run and a stray
+// word to Go's flag parser, so stagecheck used to print "ok" having staged
+// nothing. A stray word is refused with a code, by the REAL builder, and the
+// spaced boolean is a dry run.
+func TestStageCheckRefusesAStrayWordAndTheSpacedBoolean(t *testing.T) {
+	staged := false
+	oldInstall := installFor
+	t.Cleanup(func() { installFor = oldInstall })
+	installFor = func(r artifact.Resolved, zpkgDir, osn, arch string) (bool, error) { staged = true; return true, nil }
+	for _, args := range [][]string{
+		{"--dry-run", "false"},
+		{"stray"},
+		{"stray", "--pass1-ledger-sha256", ledgerHex},
+		{"--require-sonames", "false"},
+	} {
+		rc, e := stageCheck(t, args...)
+		if rc != 2 || staged {
+			t.Errorf("%v: rc = %d staged = %v, want 2 and nothing staged: %s", args, rc, staged, e)
+		}
+	}
+	// The stray-word refusal is the builder's, and it carries its code.
+	rc, e := stageCheck(t, "--require-sonames", "false")
+	if rc != 2 {
+		t.Fatalf("rc = %d", rc)
+	}
+	wantLine(t, e, codeArgUnexpected, "file=false")
+}
+
+// Booleans are read the way the flag package reads them.
+func TestBoolFlagReadsLikeTheFlagPackage(t *testing.T) {
+	for _, c := range []struct {
+		args       []string
+		val, given bool
+	}{
+		{[]string{"--dry-run"}, true, true},
+		{[]string{"-dry-run", "false"}, true, true},
+		{[]string{"--dry-run=false"}, false, true},
+		{[]string{"--dry-run=0"}, false, true},
+		{[]string{"--dry-run=maybe"}, true, true},
+		{[]string{"--platform", "p", "--", "--dry-run"}, false, false},
+		{[]string{"x", "--other"}, false, false},
+	} {
+		if v, g := boolFlag(c.args, "dry-run"); v != c.val || g != c.given {
+			t.Errorf("boolFlag(%v) = %v,%v want %v,%v", c.args, v, g, c.val, c.given)
+		}
 	}
 }
 

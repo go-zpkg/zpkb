@@ -49,6 +49,17 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	// ⛔ Go's flag parser STOPS at the first word that is not a flag, and a flag
+	// after it is never read: `--dry-run false` is the boolean `--dry-run` and a
+	// stray word, and `stray --pass1-ledger-sha256 X` drops pass 2 silently. The
+	// builder takes no positional argument, so a stray word is refused rather than
+	// ignored (STAGE-ARGUMENT-UNEXPECTED).
+	if fs.NArg() != 0 {
+		reportStageError(stderr, refuse("unexpected argument: flags take no separate value for a boolean (write --flag=false) and the builder takes no positional argument",
+			stageRefusal{Code: codeArgUnexpected, File: fs.Arg(0), Expected: "no positional argument; boolean flags as --flag or --flag=false",
+				Detail: fmt.Sprintf("%d argument(s) after the flags were ignored by the flag parser, first %q", fs.NArg(), fs.Arg(0))}))
+		return 2
+	}
 	pass1, err := normalizePass1Ledger(*pass1Flag)
 	if err != nil {
 		fmt.Fprintln(stderr, "builder:", err)
@@ -647,6 +658,12 @@ func stageBuilder(o stageOptions) error {
 	o.Log(census.report("builder", zpkgDir))
 	if missing := len(census.unresolved); o.RequireSonames && missing > 0 {
 		return refuse(fmt.Sprintf("--require-sonames: %d soname(s) are NEEDED and not on the loader path of the binary that needs them (listed above); a tool that wants one exits 127 when a build first runs it — close the closure, or stage the missing library", missing),
+			census.refusals()...)
+	}
+	// What the census could not read, or would not read (a bound), is not a pass:
+	// a truncated ELF or an unreadable directory may hide the very soname it looks for.
+	if o.RequireSonames && len(census.st.problems) > 0 {
+		return refuse(fmt.Sprintf("--require-sonames: the soname census could not cover the whole rootfs (%d problem(s)); a rootfs it did not read is not a rootfs it checked", len(census.st.problems)),
 			census.refusals()...)
 	}
 	if o.Container {

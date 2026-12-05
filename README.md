@@ -334,6 +334,9 @@ zpkb builder --seed-from oci://ghcr.io/go-pkgx/packages --seed-ledger seed.jsonl
 - `STAGE-SEED-GLIBC-UNSTAGED`: the exact seed glibc the pass-1 provenance names could not be staged.
 - `STAGE-SEED-REFERENCE`: an output names a seed prefix (emitted by `factory` on an output, not by staging).
 - `STAGE-ORIGIN-UNVERIFIED`: in a pass-2 rootfs (`--pass1-ledger-sha256`, optionally `--seed-ledger-sha256`), an installed artifact has no verified seed claim or its bytes differ from the signed artifact's. Pass 2 also makes the soname census fatal, as `--seed-from` does.
+- `STAGE-ARGUMENT-UNEXPECTED`: (exit 2) a word follows the flags, such as `--dry-run false`; write `--dry-run=false`. The flag parser stops at the first such word, so what follows it was never read.
+- `STAGE-CENSUS-UNREADABLE`: the soname census could not read a directory, a file or an ELF of the rootfs (a truncated ELF, an unreadable directory); it never skips what it cannot read. The census resolves every path inside the staged rootfs, never on the host.
+- `STAGE-CENSUS-BOUND`: the rootfs holds more than 4,000,000 files or an ELF over 4 GiB; the census refuses instead of scanning on.
 
 ## Pinning every artifact a build needs: `sources`
 

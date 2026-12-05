@@ -206,5 +206,68 @@ Needs the registry (`--dist`).
 **Example:**
 
 ```
-STAGE-ORIGIN-UNVERIFIED file=zpkg expected="a verified seed claim for every installed artifact" rule="every artifact installed in a seed-pass rootfs must carry a verified seed claim and its installed bytes must be the signed artifact's" detail=gnu.org/glibc v2.44.0 (linux/x86-64): no signed seed claim
+STAGE-ORIGIN-UNVERIFIED file=/zpkg expected="a verified seed claim for every installed artifact" rule="every artifact installed in a seed-pass rootfs must carry a verified seed claim and its installed bytes must be the signed artifact's" detail=gnu.org/glibc v2.44.0 (linux/x86-64): no signed seed claim
+```
+
+## STAGE-ARGUMENT-UNEXPECTED
+
+**Refused:** (exit `2`, usage) a word follows the flags: a stray positional
+argument, or the value of a boolean flag written with a space
+(`--dry-run false`, `--require-sonames false`).
+
+**Why:** Go's flag parser reads `--dry-run` as the boolean `true`, takes `false`
+as a positional argument and **stops parsing**, so every flag after it is never
+read. `zpkb stagecheck --dry-run false` used to stage nothing and print "ok";
+`stray --pass1-ledger-sha256 X` used to drop pass 2 silently. A gate that can
+pass without checking is worse than none, so the command line is flags only.
+
+**Fix:** write a boolean with `=` (`--dry-run=false`) or leave it out, and remove
+the stray word. `zpkb stagecheck` refuses a dry run altogether (nothing is staged,
+so nothing can be checked).
+
+**Example:**
+
+```
+STAGE-ARGUMENT-UNEXPECTED file=false expected="no positional argument; boolean flags as --flag or --flag=false" rule="the command line must be flags only: a word after the flags is never read by the flag parser, so it is refused" detail=1 argument(s) after the flags were ignored by the flag parser, first "false"
+```
+
+## STAGE-CENSUS-UNREADABLE
+
+**Refused:** the soname census could not read a directory, a file, or the dynamic
+section of an ELF of the staged rootfs: an unreadable directory, a file that
+cannot be opened, a truncated or malformed ELF (it carries the ELF magic and the
+parser rejects it), or a dynamic section whose string table is invalid.
+
+**Why:** the census used to skip what it could not read, so a truncated ELF or an
+unreadable directory passed it, and the soname that it hid was found by a build
+hours later (exit 127). A census that did not read the whole rootfs has not
+checked it, and the census is fatal in the seed passes.
+
+**Fix:** read `detail`: re-install the package that owns `file` (a half-written
+or corrupted unpack), or fix the permissions of the directory.
+
+**Example:**
+
+```
+STAGE-CENSUS-UNREADABLE file=/tmp/rootfs/zpkg/gnu.org/grep/v3.12.0-hgrep/bin/grep expected="a well-formed ELF" rule="every directory and ELF of the staged rootfs must be readable by the soname census, which never skips what it cannot read" detail=unexpected EOF
+```
+
+## STAGE-CENSUS-BOUND
+
+**Refused:** the staged rootfs is larger than the census will read: more than
+4,000,000 regular files, or an ELF larger than 4 GiB.
+
+**Why:** the census opens every file of the tree, so a hostile or broken artifact
+(a bomb of files, a sparse ELF of terabytes) must end in a refusal with a name,
+not in an hour of scanning or an out-of-memory kill. Real toolchains are an order
+of magnitude below both bounds.
+
+**Fix:** if `file` is a directory, the rootfs holds far more than a toolchain
+should: look for a package that unpacked a tree it should not carry. If it is an
+ELF, it is not a library or a tool of a seed rootfs.
+
+**Example:**
+
+```
+STAGE-CENSUS-BOUND file=/tmp/rootfs/zpkg/x.org/big/v1.0.0-hbig/lib/libbig.so expected="an ELF of at most 4294967296 bytes" rule="the soname census reads at most a bounded number of files and bytes per file; over the bound it refuses" detail=an ELF of 5368709120 bytes
 ```

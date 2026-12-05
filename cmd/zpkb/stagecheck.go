@@ -31,7 +31,9 @@ func runStageCheck(args []string, stdout, stderr io.Writer) int {
 	}
 	args = append([]string(nil), args...)
 	// A dry run stages nothing, so "ok" would be a pass for the wrong reason.
-	if v, ok := flagValue(args, "dry-run"); hasFlag(args, "dry-run") && (!ok || v != "false") {
+	// Read as Go's flag package reads a boolean: bare --dry-run is true and never
+	// takes the next word (`--dry-run false` is true plus a stray word).
+	if v, given := boolFlag(args, "dry-run"); given && v {
 		fmt.Fprintln(stderr, "stagecheck: --dry-run stages nothing, so there is nothing to check; drop it")
 		return 2
 	}
@@ -132,6 +134,30 @@ func flagValue(args []string, name string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// boolFlag reads a boolean flag the way Go's flag package does: --name and -name
+// are true and never take the next word; --name=v is strconv.ParseBool(v), and a
+// value that is not a boolean reads as true, so the caller refuses it (the flag
+// parser would reject it too). It looks only before a "--".
+func boolFlag(args []string, name string) (val, given bool) {
+	for _, a := range args {
+		if a == "--" {
+			return false, false
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue
+		}
+		t := strings.TrimLeft(a, "-")
+		switch {
+		case t == name:
+			return true, true
+		case strings.HasPrefix(t, name+"="):
+			v, err := strconv.ParseBool(strings.TrimPrefix(t, name+"="))
+			return err != nil || v, true
+		}
+	}
+	return false, false
 }
 
 // stripFlag removes --name and its value from args and returns the value.

@@ -28,6 +28,9 @@ const (
 	codeSeedGlibcUnstaged = "STAGE-SEED-GLIBC-UNSTAGED"
 	codeSeedReference     = "STAGE-SEED-REFERENCE"
 	codeOriginUnverified  = "STAGE-ORIGIN-UNVERIFIED"
+	codeArgUnexpected     = "STAGE-ARGUMENT-UNEXPECTED"
+	codeCensusUnreadable  = "STAGE-CENSUS-UNREADABLE"
+	codeCensusBound       = "STAGE-CENSUS-BOUND"
 )
 
 // stageRules is the one-line rule of each code, printed on every refusal line.
@@ -43,6 +46,9 @@ var stageRules = map[string]string{
 	codeSeedGlibcUnstaged: "a rootfs built from a seed pass must hold the exact seed glibc that pass's provenance names",
 	codeSeedReference:     "an output must not name a seed prefix in PT_INTERP, RUNPATH, RPATH, a symlink or its text",
 	codeOriginUnverified:  "every artifact installed in a seed-pass rootfs must carry a verified seed claim and its installed bytes must be the signed artifact's",
+	codeArgUnexpected:     "the command line must be flags only: a word after the flags is never read by the flag parser, so it is refused",
+	codeCensusUnreadable:  "every directory and ELF of the staged rootfs must be readable by the soname census, which never skips what it cannot read",
+	codeCensusBound:       "the soname census reads at most a bounded number of files and bytes per file; over the bound it refuses",
 }
 
 // emittedStageCodes is every code the program can print, sorted. The docs test
