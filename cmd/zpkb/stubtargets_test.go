@@ -194,6 +194,27 @@ func TestAuditStubTargetsJudgesOnlyStubs(t *testing.T) {
 	}
 }
 
+// stubRefusals, like the audit, judges only stubs: a directory, a file of
+// someone else's, a stub with no exec and a stub whose target is fine produce no
+// refusal, and the one stub with an absent target produces exactly one.
+func TestStubRefusalsJudgesOnlyStubs(t *testing.T) {
+	root := t.TempDir()
+	touch(t, filepath.Join(root, "usr/bin/other"))
+	if err := os.MkdirAll(filepath.Join(root, "usr/bin/dir"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "usr/bin/noexec"), []byte(stubScriptHead+"/x\"\necho hi\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	touch(t, filepath.Join(root, "zpkg/script"))
+	writeStub(t, root, "fine", "/zpkg/script")
+	writeStub(t, root, "broken", "/zpkg/absent")
+	got := stubRefusals(root)
+	if len(got) != 1 || got[0].Code != codeStubTargetAbsent || got[0].File != "/usr/bin/broken" {
+		t.Fatalf("refusals = %+v, want one STAGE-STUB-TARGET-ABSENT for /usr/bin/broken", got)
+	}
+}
+
 func TestAuditStubTargetsWithoutUsrBin(t *testing.T) {
 	report, bad := auditStubTargets(t.TempDir())
 	if bad != 0 || !strings.Contains(report, "no /usr/bin") {

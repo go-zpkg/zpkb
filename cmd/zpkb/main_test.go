@@ -109,6 +109,15 @@ func TestUsageAndErrors(t *testing.T) {
 	}
 }
 
+// The stagecheck subcommand is wired into the dispatcher: its help lists the
+// codes and exits 0.
+func TestStageCheckIsDispatched(t *testing.T) {
+	code, out, _ := run2(t, "stagecheck", "--help")
+	if code != 0 || !strings.Contains(out, "STAGE-") {
+		t.Errorf("stagecheck --help code=%d out=%q", code, out)
+	}
+}
+
 func TestMainSeam(t *testing.T) {
 	old := osExit
 	defer func() { osExit = old }()
