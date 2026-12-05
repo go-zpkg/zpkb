@@ -69,6 +69,24 @@ func TestSeedTargetsStopsAtTheInstallAndKeepsVersionNamedProjectSegments(t *test
 	}
 }
 
+// A version directory that cannot be listed cannot be told from a project
+// segment: refused, never taken for an install.
+func TestSeedTargetsRefusesAnUnreadableVersionDirectory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a directory whatever its mode")
+	}
+	root := t.TempDir()
+	mkVersions(t, root, "a.org/v1.0")
+	locked := filepath.Join(root, "a.org", "v1.0")
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o755) })
+	if got, err := seedTargets(root); err == nil || !strings.Contains(err.Error(), "reading") {
+		t.Errorf("an unreadable version directory: %v %v", got, err)
+	}
+}
+
 func TestIsVersionDir(t *testing.T) {
 	for name, want := range map[string]bool{
 		"v1": true, "v12.0": true, "v16.2.0-hab": true, "v2.44.0-huygmob6pipxqlppx": true, "v1.0rc1": true,
