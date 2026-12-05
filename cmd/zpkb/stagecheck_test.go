@@ -39,10 +39,33 @@ func wantLine(t *testing.T, stderr, code string, parts ...string) {
 			if !strings.Contains(l, "rule=") {
 				t.Errorf("%s line has no rule: %s", code, l)
 			}
+			wantDetailIfDocumented(t, code, l)
 			return
 		}
 	}
 	t.Errorf("no %s line containing %q in:\n%s", code, parts, stderr)
+}
+
+// wantDetailIfDocumented fails when the docs example of code carries a
+// detail= and the line the program printed does not: the documentation shape
+// is the contract, so a code documented with a detail but printed without one
+// cannot pass.
+func wantDetailIfDocumented(t *testing.T, code, line string) {
+	t.Helper()
+	b, err := os.ReadFile("../../docs/stagecheck.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, l := range strings.Split(string(b), "\n") {
+		if !strings.HasPrefix(l, code+" file=") {
+			continue
+		}
+		if strings.Contains(l, " detail=") && !strings.Contains(line, " detail=") {
+			t.Errorf("%s is documented with a detail= but printed without one: %s", code, line)
+		}
+		return
+	}
+	t.Errorf("%s has no example line in docs/stagecheck.md", code)
 }
 
 func TestStageCheckPassesACleanRootfs(t *testing.T) {
@@ -285,6 +308,7 @@ func TestStageCheckSeedGlibcUnstaged(t *testing.T) {
 	if !strings.Contains(r.Items[0].Line(), `expected="the seed glibc named by pass-1 ledger sha256:`+ledgerHex+`"`) {
 		t.Errorf("line = %s", r.Items[0].Line())
 	}
+	wantDetailIfDocumented(t, codeSeedGlibcUnstaged, r.Items[0].Line())
 }
 
 // With a pass-1 ledger the stub audit runs after the seed glibc: a stub whose

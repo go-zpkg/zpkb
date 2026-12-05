@@ -476,7 +476,7 @@ func stageBuilder(o stageOptions) error {
 	closure, err := resolveClosureFor(o.Roots, o.OS, o.Arch)
 	if err != nil {
 		return refuse("resolve closure: "+err.Error(), stageRefusal{Code: codeClosureUnresolved,
-			File: fmt.Sprintf("toolchain roots for %s/%s", o.OS, o.Arch), Expected: "a published artifact per root and per dependency"})
+			File: fmt.Sprintf("toolchain roots for %s/%s", o.OS, o.Arch), Expected: "a published artifact per root and per dependency", Detail: err.Error()})
 	}
 	o.Log(fmt.Sprintf("builder: %d packages", len(closure)))
 	if n := alreadyStaged(zpkgDir, closure); n > 0 {
@@ -534,11 +534,13 @@ func stageBuilder(o stageOptions) error {
 				"and the name cannot be derived from the other architectures' "+
 				"(s390x's is ld64.so.1, not ld-linux-s390x.so.1): read it off a published "+
 				"artifact for %s and add it there", o.Arch, o.Arch),
-				stageRefusal{Code: codeLoaderNameUnknown, File: "artifact.LoaderNameFor(" + o.Arch + ")", Expected: "a loader file name"})
+				stageRefusal{Code: codeLoaderNameUnknown, File: "artifact.LoaderNameFor(" + o.Arch + ")", Expected: "a loader file name",
+					Detail: "artifact.LoaderNameFor has no entry for " + o.Arch + "; read the name off a published artifact and add it there"})
 		}
 		return refuse(fmt.Sprintf("no %s loader (%s) in the staged glibc — is gnu.org/glibc in the toolchain?%s",
 			o.Arch, artifact.LoaderNameFor(o.Arch), glibcLayout(zpkgDir)),
-			stageRefusal{Code: codeLoaderAbsent, File: filepath.Join(zpkgDir, artifact.GlibcProject), Expected: artifact.LoaderNameFor(o.Arch)})
+			stageRefusal{Code: codeLoaderAbsent, File: filepath.Join(zpkgDir, artifact.GlibcProject), Expected: artifact.LoaderNameFor(o.Arch),
+				Detail: fmt.Sprintf("no %s loader (%s) in the staged glibc%s", o.Arch, artifact.LoaderNameFor(o.Arch), glibcLayout(zpkgDir))})
 	}
 	shell := artifact.FindClosureBin(closure, zpkgDir, "gnu.org/bash", "bash")
 	if err := artifact.SetupScratchRootfsAt(o.Root,
@@ -660,7 +662,7 @@ func stageBuilder(o stageOptions) error {
 		seedPrefix, err := stageSeedGlibc(o, zpkgDir, closure)
 		if err != nil {
 			return refuse("seed glibc: "+err.Error(), stageRefusal{Code: codeSeedGlibcUnstaged,
-				File: filepath.Join(zpkgDir, artifact.GlibcProject), Expected: "the seed glibc named by pass-1 ledger sha256:" + o.Pass1Ledger})
+				File: filepath.Join(zpkgDir, artifact.GlibcProject), Expected: "the seed glibc named by pass-1 ledger sha256:" + o.Pass1Ledger, Detail: "seed glibc: " + err.Error()})
 		}
 		o.Log(fmt.Sprintf("builder: seed glibc staged at %s — a build environment only, never a dependency, never published", guestPath(seedPrefix, zpkgDir)))
 		if err := auditStubs(); err != nil {
