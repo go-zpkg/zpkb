@@ -258,6 +258,19 @@ func TestStageBuilderRefusesAStubWhoseTargetIsAbsent(t *testing.T) {
 	}
 }
 
+// Pass 1 (seed-from) and pass 2 (pass1 ledger) are seed passes; a plain build
+// is not. Seed pass 2z3 reported six unresolved sonames and went on.
+func TestIsSeedPassCoversBothPasses(t *testing.T) {
+	for _, c := range []struct {
+		seedFrom, pass1 string
+		want            bool
+	}{{"", "", false}, {"oci://x/y", "", true}, {"", ledgerHex, true}} {
+		if got := isSeedPass(c.seedFrom, c.pass1); got != c.want {
+			t.Errorf("isSeedPass(%q, %q) = %v, want %v", c.seedFrom, c.pass1, got, c.want)
+		}
+	}
+}
+
 // A seed makes the census fatal; an explicit flag, either way, wins.
 func TestRequireSonamesForASeed(t *testing.T) {
 	cases := []struct {

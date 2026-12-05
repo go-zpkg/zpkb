@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -58,6 +59,90 @@ func TestStageCheckUsageIsExit2(t *testing.T) {
 	var out, errb bytes.Buffer
 	if rc := runStageCheck([]string{"--help"}, &out, &errb); rc != 0 || !strings.Contains(out.String(), "STAGE-") {
 		t.Fatalf("help rc = %d, out %q", rc, out.String())
+	}
+}
+
+// No scratch directory to stage into is a usage failure, not a pass.
+func TestStageCheckWithoutAScratchDirectoryIsExit2(t *testing.T) {
+	absent := filepath.Join(t.TempDir(), "absent")
+	t.Setenv("TMPDIR", absent)
+	t.Setenv("TMP", absent)
+	t.Setenv("TEMP", absent)
+	rc, e := stageCheck(t)
+	if rc != 2 || !strings.Contains(e, "stagecheck:") {
+		t.Fatalf("rc = %d stderr %q, want 2 naming stagecheck", rc, e)
+	}
+}
+
+// Only the flags before "--" are the command's own.
+func TestHasFlagStopsAtTheSeparator(t *testing.T) {
+	for _, c := range []struct {
+		args []string
+		want bool
+	}{
+		{[]string{"--out", "x"}, true},
+		{[]string{"-out=x"}, true},
+		{[]string{"--", "--out"}, false},
+		{[]string{"--platform", "p", "--", "--out"}, false},
+		{nil, false},
+	} {
+		if got := hasFlag(c.args, "out"); got != c.want {
+			t.Errorf("hasFlag(%v) = %v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
+// Offenders are listed by code, then by file: the order a reader scans them in.
+func TestRefuseSortsByCodeThenFile(t *testing.T) {
+	err := refuse("h",
+		stageRefusal{Code: "STAGE-B", File: "/a"},
+		stageRefusal{Code: "STAGE-A", File: "/z"},
+		stageRefusal{Code: "STAGE-A", File: "/b"},
+	)
+	var r *stageRefusals
+	if !errors.As(err, &r) {
+		t.Fatal("not a stageRefusals")
+	}
+	var got []string
+	for _, it := range r.Items {
+		got = append(got, it.Code+it.File)
+	}
+	if want := "STAGE-A/b STAGE-A/z STAGE-B/a"; strings.Join(got, " ") != want {
+		t.Errorf("order %v, want %s", got, want)
+	}
+}
+
+// A refusal, wrapped or not, prints as header plus one line per offender; any
+// other error prints as itself.
+func TestReportStageErrorPrintsRefusalsAndPlainErrors(t *testing.T) {
+	var b bytes.Buffer
+	reportStageError(&b, fmtWrap(refuse("closing", stageRefusal{Code: codeLoaderAbsent, File: "/lib/ld.so", Expected: "x"})))
+	if got := b.String(); !strings.HasPrefix(got, "builder: closing\n"+codeLoaderAbsent+" file=") {
+		t.Errorf("wrapped refusal printed as %q", got)
+	}
+	b.Reset()
+	reportStageError(&b, errors.New("plain"))
+	if got := b.String(); got != "builder: plain\n" {
+		t.Errorf("plain error printed as %q", got)
+	}
+}
+
+func fmtWrap(err error) error { return errors.Join(errors.New("context"), err) }
+
+// A stub whose target is a script (not an ELF) has no loader to find: no finding.
+func TestStubTargetFindingIgnoresANonELFTarget(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "usr", "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "usr", "bin", "tool"), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if code, _, why := stubTargetFinding(root, "/usr/bin/tool"); code != "" || why != "" {
+		t.Errorf("a script target: code %q why %q", code, why)
+	}
+	if got := stubRefusals(filepath.Join(t.TempDir(), "no-root")); len(got) != 0 {
+		t.Errorf("a rootfs with no usr/bin: %v", got)
 	}
 }
 
@@ -209,6 +294,98 @@ func TestStageCheckStubAfterSeedIsCoded(t *testing.T) {
 	var r *stageRefusals
 	if !errors.As(err, &r) || len(r.Items) != 1 || r.Items[0].Code != codeStubTargetAbsent {
 		t.Fatalf("err = %v, want one %s", err, codeStubTargetAbsent)
+	}
+}
+
+// stubStageAndOrigin replaces the two seams; it returns what origin was asked.
+func stubStageAndOrigin(t *testing.T, builderRC, originRC int, originErr string) *[]string {
+	t.Helper()
+	oldB, oldO := stageBuild, originSeeded
+	t.Cleanup(func() { stageBuild, originSeeded = oldB, oldO })
+	var asked []string
+	stageBuild = func(args []string, _, _ io.Writer) int {
+		for _, a := range args {
+			if a == "--seed-ledger-sha256" {
+				t.Errorf("the builder was handed stagecheck's own flag: %v", args)
+			}
+		}
+		return builderRC
+	}
+	originSeeded = func(args []string, _, stderr io.Writer) int {
+		asked = args
+		io.WriteString(stderr, originErr)
+		return originRC
+	}
+	return &asked
+}
+
+func TestStageCheckRunsOriginOnAPass2Rootfs(t *testing.T) {
+	asked := stubStageAndOrigin(t, 0, 0, "")
+	rc, e := stageCheck(t, "--out", "/o", "--platform", "linux/x86-64", "--dist", "oci://r/p",
+		"--pass1-ledger-sha256", ledgerHex, "--seed-ledger-sha256", "abc")
+	if rc != 0 {
+		t.Fatalf("rc = %d: %s", rc, e)
+	}
+	want := "--seeded --root /o/zpkg --platform linux/x86-64 --dist oci://r/p --seed-ledger-sha256 abc"
+	if got := strings.Join(*asked, " "); got != want {
+		t.Errorf("origin asked %q, want %q", got, want)
+	}
+}
+
+func TestStageCheckSkipsOriginWithoutAPass1Ledger(t *testing.T) {
+	asked := stubStageAndOrigin(t, 0, 1, "origin: never asked\n")
+	if rc, e := stageCheck(t, "--out", "/o"); rc != 0 || len(*asked) != 0 {
+		t.Fatalf("rc = %d asked %v: %s", rc, *asked, e)
+	}
+}
+
+func TestStageCheckOriginRefusalIsCodedPerOffender(t *testing.T) {
+	stubStageAndOrigin(t, 0, 1, "origin: 2 of 2 artifacts are not verifiably seed-built:\na.org v1 (linux/x86-64): no signed seed claim\nb.org v2 (linux/x86-64): differs\n")
+	rc, e := stageCheck(t, "--out", "/o", "--pass1-ledger-sha256", ledgerHex)
+	if rc != 1 {
+		t.Fatalf("rc = %d", rc)
+	}
+	wantLine(t, e, codeOriginUnverified, "expected=", "a.org v1")
+	wantLine(t, e, codeOriginUnverified, "b.org v2")
+	// Silence from origin is still a refusal, and says so.
+	stubStageAndOrigin(t, 0, 3, "")
+	rc, e = stageCheck(t, "--out", "/o", "--pass1-ledger-sha256", ledgerHex)
+	if rc != 1 {
+		t.Fatalf("silent origin: rc = %d", rc)
+	}
+	wantLine(t, e, codeOriginUnverified, "origin exited 3")
+}
+
+func TestStageCheckBuilderRefusalSkipsOrigin(t *testing.T) {
+	asked := stubStageAndOrigin(t, 1, 0, "")
+	if rc, _ := stageCheck(t, "--out", "/o", "--pass1-ledger-sha256", ledgerHex); rc != 1 || len(*asked) != 0 {
+		t.Fatalf("rc = %d, origin asked %v", rc, *asked)
+	}
+}
+
+func TestStripFlagAndFlagValue(t *testing.T) {
+	v, rest := stripFlag([]string{"--a", "1", "--seed-ledger-sha256", "x", "--b=2", "--", "--seed-ledger-sha256", "y"}, "seed-ledger-sha256")
+	if v != "x" || strings.Join(rest, " ") != "--a 1 --b=2 -- --seed-ledger-sha256 y" {
+		t.Errorf("stripFlag: %q %v", v, rest)
+	}
+	v, rest = stripFlag([]string{"-seed-ledger-sha256=z", "k"}, "seed-ledger-sha256")
+	if v != "z" || strings.Join(rest, " ") != "k" {
+		t.Errorf("stripFlag =: %q %v", v, rest)
+	}
+	for _, c := range []struct {
+		args []string
+		val  string
+		ok   bool
+	}{
+		{[]string{"--out", "x"}, "x", true},
+		{[]string{"--out=y"}, "y", true},
+		{[]string{"out", "x"}, "", false},
+		{[]string{"--", "--out", "x"}, "", false},
+		{[]string{"--out"}, "", false},
+	} {
+		if v, ok := flagValue(c.args, "out"); v != c.val || ok != c.ok {
+			t.Errorf("flagValue(%v) = %q, %v", c.args, v, ok)
+		}
 	}
 }
 

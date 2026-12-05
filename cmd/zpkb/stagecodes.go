@@ -27,6 +27,7 @@ const (
 	codeSonameUnresolved  = "STAGE-SONAME-UNRESOLVED"
 	codeSeedGlibcUnstaged = "STAGE-SEED-GLIBC-UNSTAGED"
 	codeSeedReference     = "STAGE-SEED-REFERENCE"
+	codeOriginUnverified  = "STAGE-ORIGIN-UNVERIFIED"
 )
 
 // stageRules is the one-line rule of each code, printed on every refusal line.
@@ -41,6 +42,7 @@ var stageRules = map[string]string{
 	codeSonameUnresolved:  "every DT_NEEDED soname must resolve on the loader path of the binary that needs it",
 	codeSeedGlibcUnstaged: "a rootfs built from a seed pass must hold the exact seed glibc that pass's provenance names",
 	codeSeedReference:     "an output must not name a seed prefix in PT_INTERP, RUNPATH, RPATH, a symlink or its text",
+	codeOriginUnverified:  "every artifact installed in a seed-pass rootfs must carry a verified seed claim and its installed bytes must be the signed artifact's",
 }
 
 // emittedStageCodes is every code the program can print, sorted. The docs test
