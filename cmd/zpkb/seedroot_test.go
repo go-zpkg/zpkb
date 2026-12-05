@@ -226,8 +226,10 @@ func TestSeedTargetsRefusesAnEmptyOrMissingRoot(t *testing.T) {
 	// A project directory with no version below it, and a v<digit> directory
 	// directly under the root, are not installs either.
 	mkVersions(t, empty)
-	if err := os.MkdirAll(filepath.Join(empty, "v9.dev", "docs"), 0o755); err != nil {
-		t.Fatal(err)
+	for _, d := range []string{"v9.dev/docs", "v9.0/docs", "v9.1-hab/docs"} {
+		if err := os.MkdirAll(filepath.Join(empty, filepath.FromSlash(d)), 0o755); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if _, err := seedTargets(empty); err == nil || !strings.Contains(err.Error(), "nothing to verify") {
 		t.Errorf("no version below a project: %v", err)
