@@ -101,7 +101,10 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 		}
 		return ""
 	}
-	var problems []string
+	var problems []stageRefusal
+	add := func(rel, f, detail string) {
+		problems = append(problems, stageRefusal{Code: codeSeedReference, File: rel, Expected: "no path under the seed prefix " + f, Detail: detail})
+	}
 	err := filepath.WalkDir(install, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -118,7 +121,7 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 				target = filepath.Join(filepath.Dir(p), target)
 			}
 			if f := hit(target, ""); f != "" {
-				problems = append(problems, fmt.Sprintf("  %s: symlink to %s is under the seed prefix %s", rel, target, f))
+				add(rel, f, fmt.Sprintf("symlink to %s is under the seed prefix %s", target, f))
 			}
 			return nil
 		}
@@ -129,7 +132,7 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 		// errors are the reader's way of saying so, not a verdict to act on.
 		interp, _ := artifact.ELFInterp(p)
 		if f := hit(interp, ""); f != "" {
-			problems = append(problems, fmt.Sprintf("  %s: PT_INTERP %s is under the seed prefix %s", rel, interp, f))
+			add(rel, f, fmt.Sprintf("PT_INTERP %s is under the seed prefix %s", interp, f))
 		}
 		runpath, rpath, _ := artifact.ELFRunpath(p)
 		for _, e := range []struct {
@@ -141,7 +144,7 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 				// unsplit: one entry under the seed hides behind the others.
 				for _, entry := range strings.Split(value, ":") {
 					if f := hit(entry, filepath.Dir(p)); f != "" {
-						problems = append(problems, fmt.Sprintf("  %s: %s %s is under the seed prefix %s", rel, e.kind, entry, f))
+						add(rel, f, fmt.Sprintf("%s %s is under the seed prefix %s", e.kind, entry, f))
 					}
 				}
 			}
@@ -151,7 +154,7 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 		if f, terr := textNamesSeed(p, forbidden); terr != nil {
 			return terr
 		} else if f != "" {
-			problems = append(problems, fmt.Sprintf("  %s: the text names the seed prefix %s", rel, f))
+			add(rel, f, fmt.Sprintf("the text names the seed prefix %s", f))
 		}
 		return nil
 	})
@@ -161,8 +164,7 @@ func refuseSeedReferences(install, zpkgDir string, prefixes []string) error {
 	if len(problems) == 0 {
 		return nil
 	}
-	sort.Strings(problems)
-	return fmt.Errorf("the output names a seed path, so it would run only where the seed is installed (never publish it):\n%s", strings.Join(problems, "\n"))
+	return refuse("the output names a seed path, so it would run only where the seed is installed (never publish it):", problems...)
 }
 
 // refuseSeedRefs is the factory's use of refuseSeedReferences. A seeded pass
