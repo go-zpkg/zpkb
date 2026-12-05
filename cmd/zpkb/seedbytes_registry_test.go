@@ -22,7 +22,7 @@ func TestInstalledBytesAgainstARegistryUnderTheBuildTag(t *testing.T) {
 	ref := t.TempDir()
 	writeTree(t, ref)
 	tarball := filepath.Join(t.TempDir(), "seedx.tar.gz")
-	if err := os.WriteFile(tarball, tarballOf(t, ref), 0o644); err != nil {
+	if err := os.WriteFile(tarball, tarballOf(t, ref, "example.org/seedx/v1.0"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	code, out, errs := run2(t, "publish", "--to", m.base(), "--project", "example.org/seedx",

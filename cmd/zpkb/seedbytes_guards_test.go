@@ -23,7 +23,7 @@ func TestSeedBytesRefusalsSayWhichStepFailed(t *testing.T) {
 	if err := compareInstalled(fakeBytes{digest: "sha256:d", pullErr: boom}, tg, "linux", "x86-64", "sha256:d"); err == nil || !strings.Contains(err.Error(), "cannot pull the artifact") {
 		t.Errorf("pull failure: %v", err)
 	}
-	if err := unpackAndCompare(strings.NewReader("x"), ".bogus", t.TempDir()); err == nil || !strings.Contains(err.Error(), "bogus") {
+	if err := unpackAndCompare(strings.NewReader("x"), ".bogus", "a.org", t.TempDir()); err == nil || !strings.Contains(err.Error(), "bogus") {
 		t.Errorf("an unknown codec is named: %v", err)
 	}
 }
@@ -33,8 +33,8 @@ func TestSeedBytesScratchDirectoryFailureIsNamed(t *testing.T) {
 	t.Setenv("TMPDIR", absent)
 	t.Setenv("TMP", absent)
 	t.Setenv("TEMP", absent)
-	body := tarballOf(t, t.TempDir())
-	err := unpackAndCompare(strings.NewReader(string(body)), artifact.ExtTarGz, t.TempDir())
+	body := tarballOf(t, t.TempDir(), "a.org/v1.0")
+	err := unpackAndCompare(strings.NewReader(string(body)), artifact.ExtTarGz, "a.org", t.TempDir())
 	if err == nil || !strings.Contains(err.Error(), absent) {
 		t.Errorf("the scratch directory failure: %v", err)
 	}
