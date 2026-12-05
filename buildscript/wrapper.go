@@ -369,9 +369,26 @@ func (o WrapOptions) depPlus() string {
 			// the container's gcc (the eval never put the pkgx llvm bin/cc on PATH).
 			glibcSpec = `"+gnu.org/glibc@` + strings.TrimPrefix(o.Glibc, "=") + `"`
 		}
-		parts = append(parts, glibcSpec, `"+kernel.org/linux-headers"`, `"+gnu.org/binutils"`, `"+libcxx.llvm.org"`)
+		for _, p := range ZpkxAmbientProjects() {
+			if p == "gnu.org/glibc" {
+				parts = append(parts, glibcSpec)
+				continue
+			}
+			parts = append(parts, `"+`+p+`"`)
+		}
 	}
 	return strings.Join(parts, " ")
+}
+
+// ZpkxAmbientProjects is the set of projects this wrapper puts into the
+// environment of EVERY linux build under --libc=zpkx, whether or not a recipe
+// names them: the C library, its kernel headers, binutils and the C++ runtime.
+// ⛔ ONE definition: the wrapper builds its `+project` list from it, and the
+// factory's scheduler (listEdges) and its seed gate (checkAmbientPresent) read
+// the same slice, so a fifth member cannot be added to one and missed by the
+// others. A fresh copy each call; the order is the order they are injected.
+func ZpkxAmbientProjects() []string {
+	return []string{"gnu.org/glibc", "kernel.org/linux-headers", "gnu.org/binutils", "libcxx.llvm.org"}
 }
 
 // libtoolToolVars neutralises the absolute tool paths libtool bakes into the

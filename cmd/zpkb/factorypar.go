@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/go-zpkg/zpkb/build"
+	"github.com/go-zpkg/zpkb/buildscript"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/pantry"
 	"github.com/go-zpkg/zpkb/recipefile"
@@ -254,7 +255,7 @@ func listEdges(list []string, read map[string][]*pantry.Recipe, tgt target.Targe
 	// --libc=zpkx glibc, the kernel headers, binutils and libcxx as well.
 	ambient["llvm.org"] = true
 	if zpkxLibc {
-		for _, name := range []string{"gnu.org/glibc", "kernel.org/linux-headers", "gnu.org/binutils", "libcxx.llvm.org"} {
+		for _, name := range buildscript.ZpkxAmbientProjects() {
 			ambient[name] = true
 		}
 	}

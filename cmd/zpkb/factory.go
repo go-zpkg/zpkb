@@ -185,6 +185,7 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 	sourceTrustFlag := fs.String("source-trust", envOr("SOURCE_TRUSTED_KEYS", ""),
 		"with --mirror-from --require-origin: keys (name:RW<base64>, whitespace-separated, at most 8) believed ONLY when verifying the SOURCE artifacts and their signed origin claims. A seed registry is signed with a key clients must not trust, so a promotion could not otherwise read it. It is not exported to any child process, not recorded in the stage plan, and does not change what the destination's clients or the post-publish test trust")
 	libc := fs.String("libc", "", `C library to link against: "zpkx" targets the gnu.org/glibc artifact instead of the build container's`)
+	requireAmbient := fs.Bool("require-ambient", false, "with --libc=zpkx on linux, REFUSE to start (FACTORY-AMBIENT-MISSING, docs/refusal-codes.md) unless the recipe list holds every project the wrapper puts in each build's environment: glibc, linux-headers, binutils and libcxx.llvm.org. Implied by --seed-ledger and --bootstrap. A seed pass that omits one links its products against copies from the bootstrap dist that no pass rebuilds or publishes")
 	glibc := fs.String("glibc", "", "build and publish the whole closure against this exact glibc, e.g. 2.27.0 (implies --libc=zpkx)")
 	bootstrap := fs.Bool("bootstrap", false, "FIRST FILL ONLY on an architecture no registry has: build without the base toolchain in the environment, taking those tools from the host. The base toolchain is a cycle with no entry point (see build.BootstrapToolDeps), so without this nothing can be built first. Artifacts made this way were driven by unpinned host tools: publish them to a throwaway registry, use them to stage the sovereign rootfs, and rebuild everything inside it")
 	advisories := fs.String("advisories", envOr("ADVISORIES_DIR", ""), "advisory tree (`<dir>/<project>/advisories.yaml`) to attach as an OpenVEX document beside each artifact's SBOM and provenance, so a rebuild carries the finding that justified it. Validated ONCE before anything is built")
@@ -554,6 +555,13 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 		f.stage = plan
+	}
+	// Before the first build, not after hours of them: see ambientgate.go.
+	if ambientGateApplies(*libc, tgt.Platform, *seedLedger != "", *bootstrap, *requireAmbient, *mirrorFrom != "", *testOnly) {
+		if err := checkAmbientPresent(list, stageHas(f.stage)); err != nil {
+			fmt.Fprintln(stderr, "factory:", err)
+			return 2
+		}
 	}
 	if f.mirror != "" {
 		if err := setUpstreamDist(f.mirror, f.requireOrigin); err != nil {

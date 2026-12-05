@@ -188,6 +188,14 @@ byte-identical to before.
 [`docs/from-scratch-toolchain.md`](docs/from-scratch-toolchain.md) is the design
 note behind it, kept because its hazard list is still the one that bites.
 
+A seed run (`--seed-ledger`, `--bootstrap` or `--require-ambient`) under
+`--libc=zpkx` is refused before it builds anything, with
+`FACTORY-AMBIENT-MISSING`, when its recipe list lacks `gnu.org/glibc`,
+`kernel.org/linux-headers`, `gnu.org/binutils` or `libcxx.llvm.org` — the
+projects the wrapper puts in every build's environment (seed pass 1z linked its
+C++ products against a libc++ no pass published). See
+[`docs/refusal-codes.md`](docs/refusal-codes.md).
+
 ⛔ **A tool that does not go through the compiler driver sees none of this.**
 The sysroot, the `-isystem` dirs and the runtime choice reach a build through
 `cc` — the shim that re-execs `$ZPKB_CC` — or through `$CC`. **bindgen** drives

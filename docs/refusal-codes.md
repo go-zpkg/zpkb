@@ -1,0 +1,28 @@
+# Refusal codes
+
+A refusal that a script or an operator has to recognise carries a stable code at
+the start of its message, so the text can be reworded without breaking a match.
+A code is never reused for another condition.
+
+## FACTORY-AMBIENT-MISSING
+
+`zpkb factory` exits 2, before building anything, when a **seed run** under
+`--libc=zpkx` on linux names a recipe list that lacks a project the build
+wrapper puts into every build's environment.
+
+Those projects are `buildscript.ZpkxAmbientProjects()`, one definition read by
+the wrapper, the scheduler's ordering edges and this gate: `gnu.org/glibc`,
+`kernel.org/linux-headers`, `gnu.org/binutils` and `libcxx.llvm.org`.
+
+A run is a seed run when it has `--seed-ledger` or `--bootstrap`, or when the
+operator passes `--require-ambient`. A mirror (`--mirror-from`) and a
+`--test-only` run build nothing and are never refused. A project already in the
+stage plan (an earlier chunk of the same stage) counts as present.
+
+Why: seed pass 1z (2026-12-04) built 26 recipes without `libcxx.llvm.org`. The
+wrapper took libc++, libc++abi and libunwind from the bootstrap dist, every C++
+product linked them, pass 1 neither rebuilt nor published them and no product
+declared them, and pass 2 stopped on `no libcxx.llvm.org for linux/x86-64`
+hours into the run.
+
+Fix: add the named project(s) to the recipe list, in order after `llvm.org`.
