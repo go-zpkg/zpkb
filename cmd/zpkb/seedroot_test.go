@@ -89,7 +89,7 @@ func TestSeedTargetsRefusesAnUnreadableVersionDirectory(t *testing.T) {
 
 func TestIsVersionDir(t *testing.T) {
 	for name, want := range map[string]bool{
-		"v1": true, "v12.0": true, "v16.2.0-hab": true, "v2.44.0-huygmob6pipxqlppx": true, "v1.0rc1": true,
+		"v1": true, "v12.0": true, "v16.2.0-hab": true, "v2.44.0-huygmob6pipxqlppx": true, "v1.0rc1": true, "v2.0.rc1-hb": true,
 		"v8.dev": false, "v9.dev": false, "v": false, "x1.0": false, "v1..0": false, "v.1": false, "vx": false,
 	} {
 		if got := isVersionDir(name); got != want {
@@ -122,15 +122,37 @@ func TestOriginSeededRootJudgesASeedMarkedPrefixByTheProvenancesThatNameIt(t *te
 		}
 		return "", false, nil
 	}
-	installedBytes = func(string, seedTarget, string, string, string) error { return nil }
+	oldDist := seedDist
+	t.Cleanup(func() { seedDist = oldDist })
+	seedDist = "oci://seed/registry"
+	var compared []string
+	var seedBytesErr error
+	installedBytes = func(dist string, tg seedTarget, _, _, digest string) error {
+		compared = append(compared, dist+" "+tg.project+"@"+tg.version+" "+digest)
+		if dist == seedDist {
+			return seedBytesErr
+		}
+		return nil
+	}
 	args := []string{"--platform", "linux/s390x", "--dist", "oci://x/y", "--seeded", "--root", root}
 	var out, errOut bytes.Buffer
 	if code := runOrigin(args, &out, &errOut); code != 0 {
 		t.Fatalf("a seed prefix a provenance names: %d %q", code, errOut.String())
 	}
 	if strings.Join(asked, " ") != "a.org" {
-		t.Errorf("the registry was asked about %v; the seed prefix must not be", asked)
+		t.Errorf("the pass-1 registry was asked about %v; the seed prefix must not be", asked)
 	}
+	// The seed's BYTES are compared, against the seed registry, under the
+	// version the provenance names, with the material's digest.
+	if want := "oci://x/y a.org@1.0 sha256:d|oci://seed/registry gnu.org/glibc@2.44.0 sha256:5eed"; strings.Join(compared, "|") != want {
+		t.Errorf("compared %v, want %s", compared, want)
+	}
+	seedBytesErr = errors.New("glibc/lib/libc.so.6 differs from the artifact's")
+	errOut.Reset()
+	if code := runOrigin(args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "the seed's bytes") || !strings.Contains(errOut.String(), "libc.so.6") {
+		t.Errorf("a seed prefix whose bytes differ: %d %q", code, errOut.String())
+	}
+	seedBytesErr = nil
 	for _, m := range []string{"sha256:0ther", ""} {
 		marker = m
 		errOut.Reset()
@@ -139,6 +161,42 @@ func TestOriginSeededRootJudgesASeedMarkedPrefixByTheProvenancesThatNameIt(t *te
 		}
 	}
 	marker = "sha256:5eed"
+	// A marker forged on another project, its digest named by a provenance:
+	// only the seed's glibc is ever staged, so it is refused (review of #592).
+	forged := t.TempDir()
+	mkVersions(t, forged, "a.org/v1.0", "gnu.org/gcc/v14.2.0-hforged")
+	gcc := `{"predicate":{"buildDefinition":{"resolvedDependencies":[{"uri":"` + purlPrefix + `gnu.org/gcc@14.2.0","digest":{"sha256":"5eed"}}]}}}`
+	seedProvenance = func(dist, project, tag, osn, arch, want string) (string, string, []byte, error) {
+		return "l", "sha256:d", []byte(gcc), nil
+	}
+	seedPrefix = func(p string) (string, bool, error) {
+		if strings.Contains(p, "gcc") {
+			return marker, true, nil
+		}
+		return "", false, nil
+	}
+	fargs := []string{"--platform", "linux/s390x", "--dist", "oci://x/y", "--seeded", "--root", forged}
+	errOut.Reset()
+	if code := runOrigin(fargs, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "gnu.org/gcc 14.2.0-hforged") || !strings.Contains(errOut.String(), "only the seed's glibc") {
+		t.Errorf("a forged marker on gcc: %d %q", code, errOut.String())
+	}
+	// A marker naming a pass-1 artifact's own digest is not the seed's.
+	seedProvenance = func(dist, project, tag, osn, arch, want string) (string, string, []byte, error) {
+		return "l", "sha256:5eed", []byte(named), nil
+	}
+	seedPrefix = func(p string) (string, bool, error) {
+		if strings.Contains(p, "glibc") {
+			return marker, true, nil
+		}
+		return "", false, nil
+	}
+	errOut.Reset()
+	if code := runOrigin(args, &out, &errOut); code != 1 || !strings.Contains(errOut.String(), "a pass-1 artifact's own") {
+		t.Errorf("a marker naming a verified artifact's digest: %d %q", code, errOut.String())
+	}
+	seedProvenance = func(dist, project, tag, osn, arch, want string) (string, string, []byte, error) {
+		return "l", "sha256:d", []byte(named), nil
+	}
 	seedPrefix = func(p string) (string, bool, error) {
 		if strings.Contains(p, "glibc") {
 			return "", true, errors.New("marker is a symlink")

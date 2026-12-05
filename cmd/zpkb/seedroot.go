@@ -29,6 +29,11 @@ func isVersionDir(name string) bool {
 	if len(name) < 2 || name[0] != 'v' {
 		return false
 	}
+	// Every build directory carries -h<hash> (artifact StoreBuildDirName), and
+	// then the version may hold any component (v2.0.rc1-h…).
+	if isBuildDirName(name) {
+		return true
+	}
 	ver, _, _ := strings.Cut(name[1:], "-")
 	for _, c := range strings.Split(ver, ".") {
 		if c == "" || c[0] < '0' || c[0] > '9' {
@@ -96,8 +101,12 @@ func seedTargets(root string) ([]seedTarget, error) {
 	return out, nil
 }
 
-// seedPrefix reads a target's seed marker; a seam for the tests.
-var seedPrefix = artifact.IsSeedPrefix
+// seedPrefix reads a target's seed marker, and seedDist is the registry the
+// seed's artifacts are installed from (stageSeedGlibc); seams for the tests.
+var (
+	seedPrefix = artifact.IsSeedPrefix
+	seedDist   = artifact.SeedRegistry
+)
 
 // verifySeededRoot is `origin --seeded --root`: every artifact under root must
 // carry a verified seed claim. One refusal fails the whole, and every refusal
@@ -106,9 +115,13 @@ var seedPrefix = artifact.IsSeedPrefix
 // ⛔ A prefix that carries the seed marker is a SEED artifact staged into the
 // build environment (the pass-1 seed glibc, zpkb#590): it was not built by pass
 // 1 and is not in its registry, so asking the registry about it refused it
-// (run 47422979503). It is accepted only when a verified pass-1 provenance of
-// another artifact under the same root names it as a seed material, with the
-// digest its marker records; nothing else vouches for it.
+// (run 47422979503). But the marker is only a file in the prefix, and the
+// digest it names is printed in every pass-1 provenance, so neither vouches for
+// the BYTES. A marked prefix is accepted only when it is the seed's
+// gnu.org/glibc (the one prefix stage puts there), its marker's digest is a seed
+// material that a verified pass-1 provenance under the same root names, that
+// digest is not one of the verified artifacts' own, and its installed bytes are
+// that artifact's as the seed registry serves it.
 func verifySeededRoot(dist, root, osn, arch, want string, stderr io.Writer) int {
 	ts, err := seedTargets(root)
 	if err != nil {
@@ -124,7 +137,8 @@ func verifySeededRoot(dist, root, osn, arch, want string, stderr io.Writer) int 
 		digest string
 	}
 	var seeds []marked
-	materials := map[string]bool{} // project + "@" + hex digest
+	materials := map[string]string{} // project + "@" + hex digest -> version
+	verified := map[string]bool{}    // hex digests of the artifacts verified as built
 	for _, t := range ts {
 		d, seeded, err := seedPrefix(t.path)
 		if err != nil {
@@ -150,13 +164,27 @@ func verifySeededRoot(dist, root, osn, arch, want string, stderr io.Writer) int 
 			fail(t, err)
 			continue
 		}
+		verified[strings.TrimPrefix(digest, "sha256:")] = true
 		for _, m := range mats {
-			materials[m.Project+"@"+m.Digest] = true
+			materials[m.Project+"@"+m.Digest] = m.Version
 		}
 	}
 	for _, s := range seeds {
-		if s.digest == "" || !materials[s.t.project+"@"+s.digest] {
+		version, named := materials[s.t.project+"@"+s.digest]
+		switch {
+		case s.t.project != artifact.GlibcProject:
+			fail(s.t, fmt.Errorf("a seed-marked prefix of a project other than %s: only the seed's glibc is staged into a build environment", artifact.GlibcProject))
+		case s.digest == "" || !named:
 			fail(s.t, fmt.Errorf("a seed-marked prefix (digest %q) that no verified pass-1 provenance under this root names as a seed material", s.digest))
+		case verified[s.digest]:
+			fail(s.t, fmt.Errorf("a seed-marked prefix whose digest %s is a pass-1 artifact's own, not the seed's", s.digest))
+		default:
+			// The bytes, read from the registry the seed is installed from, under
+			// the version the provenance names, must hash to the material's digest.
+			bt := seedTarget{path: s.t.path, project: s.t.project, version: version}
+			if err := installedBytes(seedDist, bt, osn, arch, "sha256:"+s.digest); err != nil {
+				fail(s.t, fmt.Errorf("the seed's bytes: %w", err))
+			}
 		}
 	}
 	if err := errors.Join(errs...); err != nil {
