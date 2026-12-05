@@ -80,6 +80,31 @@ func TestExactDemandThatContradictsAnotherStillLists(t *testing.T) {
 	}
 }
 
+// A global --versions "=X" is not a per-project pin, so --pin-to-dependents
+// still holds it to its dependents: the shortcut must not accept what the
+// listing path refused (reviewer probe on #596).
+func TestExactPinStillHeldByPinToDependents(t *testing.T) {
+	noListing(t)
+	f := &factory{want: "=2.0", pinToDependents: true,
+		demands: map[string][]string{"x.org/y": {"^3"}}, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	_, err := f.versionsFor(&pantry.Recipe{}, "x.org/y", true, 0)
+	if err == nil || err.Error() != "no version satisfies every dependent: ^3 (1 candidate(s))" {
+		t.Fatalf("err = %v", err)
+	}
+	// A per-project pin is explicit and wins, as on main.
+	f = &factory{wantPer: map[string]string{"x.org/y": "=2.0"}, pinToDependents: true,
+		demands: map[string][]string{"x.org/y": {"^3"}}, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	if got, err := f.versionsFor(&pantry.Recipe{}, "x.org/y", true, 0); err != nil || !reflect.DeepEqual(got, []string{"2.0"}) {
+		t.Fatalf("per-project pin: %v, %v", got, err)
+	}
+	// A dependent the pin satisfies is accepted.
+	f = &factory{want: "=3.1", pinToDependents: true,
+		demands: map[string][]string{"x.org/y": {"^3"}}, stdout: &bytes.Buffer{}, stderr: &bytes.Buffer{}}
+	if got, err := f.versionsFor(&pantry.Recipe{}, "x.org/y", true, 0); err != nil || !reflect.DeepEqual(got, []string{"3.1"}) {
+		t.Fatalf("satisfied: %v, %v", got, err)
+	}
+}
+
 func TestNonExactConstraintStillLists(t *testing.T) {
 	listed := 0
 	old := factoryList

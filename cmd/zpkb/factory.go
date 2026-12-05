@@ -815,6 +815,17 @@ func (f *factory) versionsFor(rec *pantry.Recipe, proj string, requested bool, m
 	// fail on a pin it already held (seed pass 2z7: 44x "lookup ...
 	// connection refused", nothing built).
 	if v, ok := exactPin(f.constraintFor(proj)); ok {
+		// --pin-to-dependents still holds a pin that is not per-project
+		// (a global --versions "=X"): the refusal stays the one the listing
+		// path gives, below.
+		if f.pinToDependents {
+			if _, pinned := f.wantPer[proj]; !pinned {
+				if cs := f.demands[proj]; len(cs) > 0 && len(satisfyingAll([]string{v}, cs)) == 0 {
+					return nil, fmt.Errorf("no version satisfies every dependent: %s (%d candidate(s))",
+						strings.Join(cs, " and "), 1)
+				}
+			}
+		}
 		fmt.Fprintf(f.stdout, "versions %s: 1 to consider, pinned =%s (%s)\n", proj, v, f.platform)
 		return []string{v}, nil
 	}
