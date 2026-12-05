@@ -30,6 +30,14 @@ func runStageCheck(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 	args = append([]string(nil), args...)
+	// A dry run stages nothing, so "ok" would be a pass for the wrong reason.
+	if v, ok := flagValue(args, "dry-run"); hasFlag(args, "dry-run") && (!ok || v != "false") {
+		fmt.Fprintln(stderr, "stagecheck: --dry-run stages nothing, so there is nothing to check; drop it")
+		return 2
+	}
+	// The flags stagecheck adds go FIRST: Go's flag parser stops at the first
+	// positional argument, so one added at the end would silently not apply.
+	var lead []string
 	if !hasFlag(args, "out") {
 		dir, err := os.MkdirTemp("", "zpkb-stagecheck-")
 		if err != nil {
@@ -37,14 +45,19 @@ func runStageCheck(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		defer os.RemoveAll(dir)
-		args = append(args, "--out", dir)
+		lead = append(lead, "--out", dir)
 	}
 	if !hasFlag(args, "require-sonames") {
-		args = append(args, "--require-sonames")
+		lead = append(lead, "--require-sonames")
 	}
+	args = append(lead, args...)
 	// --seed-ledger-sha256 is stagecheck's own: the ledger the origin claims must
 	// name. The builder does not know it.
 	want, args := stripFlag(args, "seed-ledger-sha256")
+	if pass1, _ := flagValue(args, "pass1-ledger-sha256"); want != "" && pass1 == "" {
+		fmt.Fprintln(stderr, "stagecheck: --seed-ledger-sha256 goes with --pass1-ledger-sha256: origin is only checked for a seed-pass rootfs")
+		return 2
+	}
 	code := stageBuild(args, stdout, stderr)
 	if code != 0 {
 		return code
@@ -148,6 +161,9 @@ func hasFlag(args []string, name string) bool {
 	for _, a := range args {
 		if a == "--" {
 			return false
+		}
+		if !strings.HasPrefix(a, "-") {
+			continue // a value or an argument, not a flag
 		}
 		a = strings.TrimLeft(a, "-")
 		if a == name || strings.HasPrefix(a, name+"=") {
