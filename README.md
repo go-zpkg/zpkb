@@ -119,6 +119,14 @@ the stage plan and the summary come out in the closure's list order whatever
 order the builds finished in; the package at the head of the list streams live.
 `--mirror-from`, `--test-only` and `--seed-ledger` runs stay sequential.
 
+After each build the factory audits the artifact's ELF files: every `DT_NEEDED`
+soname must be the artifact's own, the C library's or provided by a runtime
+dependency the recipe declares, since a consumer's install resolves its
+closure from the recipe. Undeclared ones are reported
+(`BUILD-NEEDED-UNDECLARED`); `--require-declared-needed` makes them fail the
+project. An unreadable or oversized tree is refused
+(`BUILD-NEEDED-UNREADABLE`). See [docs/needed-audit.md](docs/needed-audit.md).
+
 `zpkb depsplit` finds the recipes that name ONE project in BOTH dependency
 lists with constraints that select DIFFERENT versions. The two lists are kept
 apart on purpose — the runtime list is the set a build LINKS against, the
