@@ -69,7 +69,10 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	// opt-in and the packages workflows never passed it. Seeding now implies it;
 	// an explicit --require-sonames=false still wins, so reporting stays one flag
 	// away for whoever wants only the census.
-	*requireSonames = requireSonamesFor(fs, *seedFrom != "", *requireSonames)
+	// Pass 2 (--pass1-ledger-sha256) is a seed pass too: seed pass 2z3 reported
+	// six unresolved sonames and went on, so the census is fatal there as well
+	// (STAGE-SONAME-UNRESOLVED).
+	*requireSonames = requireSonamesFor(fs, isSeedPass(*seedFrom, pass1), *requireSonames)
 	if *seedFrom == "" {
 		return runBuilderWith(*out, *platform, *toolchain, *bkBin, *zpkxBin, *dist, *overlay, pass1, *microvm, *container, *dryRun, *requireSonames, stdout, stderr)
 	}
@@ -96,9 +99,15 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 	return code
 }
 
+// isSeedPass says the rootfs belongs to a seed pass: it IS the seed (--seed-from,
+// pass 1) or it consumes a seed pass's outputs (--pass1-ledger-sha256, pass 2).
+func isSeedPass(seedFrom, pass1Ledger string) bool {
+	return seedFrom != "" || pass1Ledger != ""
+}
+
 // requireSonamesFor is the value --require-sonames takes once the command line
 // is parsed: what was given when the flag was given, else on exactly when the
-// rootfs is a seed.
+// rootfs belongs to a seed pass (seed-from, or pass1-ledger).
 func requireSonamesFor(fs *flag.FlagSet, seeded, given bool) bool {
 	explicit := false
 	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "require-sonames" })
@@ -158,7 +167,7 @@ func runBuilderWith(out, platform, toolchain, bkBin, zpkxBin, dist, overlay, pas
 		Dist:           strings.Join(append([]string{artifact.DistBase}, artifact.DistExtra...), " "),
 		Log:            func(s string) { fmt.Fprintln(stdout, s) },
 	}); err != nil {
-		fmt.Fprintln(stderr, "builder:", err)
+		reportStageError(stderr, err)
 		return 1
 	}
 	return 0
@@ -466,7 +475,8 @@ func stageBuilder(o stageOptions) error {
 	o.Log(fmt.Sprintf("builder: resolving the toolchain closure for %s/%s", o.OS, o.Arch))
 	closure, err := resolveClosureFor(o.Roots, o.OS, o.Arch)
 	if err != nil {
-		return fmt.Errorf("resolve closure: %w", err)
+		return refuse("resolve closure: "+err.Error(), stageRefusal{Code: codeClosureUnresolved,
+			File: fmt.Sprintf("toolchain roots for %s/%s", o.OS, o.Arch), Expected: "a published artifact per root and per dependency", Detail: err.Error()})
 	}
 	o.Log(fmt.Sprintf("builder: %d packages", len(closure)))
 	if n := alreadyStaged(zpkgDir, closure); n > 0 {
@@ -494,7 +504,9 @@ func stageBuilder(o stageOptions) error {
 	for _, r := range closure {
 		fresh, err := installFor(r, zpkgDir, o.OS, o.Arch)
 		if err != nil {
-			return fmt.Errorf("install %s %s: %w", r.Project, r.Version.Raw, err)
+			return refuse(fmt.Sprintf("install %s %s: %v", r.Project, r.Version.Raw, err), stageRefusal{Code: codeInstallFailed,
+				File: filepath.Join(zpkgDir, r.Project, "v"+r.Version.Raw), Expected: "a complete unpacked artifact",
+				Detail: fmt.Sprintf("%s %s: %v", r.Project, r.Version.Raw, err)})
 		}
 		if fresh {
 			o.Log(fmt.Sprintf("  + %s %s", r.Project, r.Version.Raw))
@@ -518,13 +530,17 @@ func stageBuilder(o stageOptions) error {
 		// So name the architecture FIRST when it is the architecture, and
 		// keep the toolchain question for the case it actually describes.
 		if artifact.LoaderNameFor(o.Arch) == "" {
-			return fmt.Errorf("no loader name is known for %s — artifact.LoaderNameFor has no entry, "+
+			return refuse(fmt.Sprintf("no loader name is known for %s — artifact.LoaderNameFor has no entry, "+
 				"and the name cannot be derived from the other architectures' "+
 				"(s390x's is ld64.so.1, not ld-linux-s390x.so.1): read it off a published "+
-				"artifact for %s and add it there", o.Arch, o.Arch)
+				"artifact for %s and add it there", o.Arch, o.Arch),
+				stageRefusal{Code: codeLoaderNameUnknown, File: "artifact.LoaderNameFor(" + o.Arch + ")", Expected: "a loader file name",
+					Detail: "artifact.LoaderNameFor has no entry for " + o.Arch + "; read the name off a published artifact and add it there"})
 		}
-		return fmt.Errorf("no %s loader (%s) in the staged glibc — is gnu.org/glibc in the toolchain?%s",
-			o.Arch, artifact.LoaderNameFor(o.Arch), glibcLayout(zpkgDir))
+		return refuse(fmt.Sprintf("no %s loader (%s) in the staged glibc — is gnu.org/glibc in the toolchain?%s",
+			o.Arch, artifact.LoaderNameFor(o.Arch), glibcLayout(zpkgDir)),
+			stageRefusal{Code: codeLoaderAbsent, File: filepath.Join(zpkgDir, artifact.GlibcProject), Expected: artifact.LoaderNameFor(o.Arch),
+				Detail: fmt.Sprintf("no %s loader (%s) in the staged glibc%s", o.Arch, artifact.LoaderNameFor(o.Arch), glibcLayout(zpkgDir))})
 	}
 	shell := artifact.FindClosureBin(closure, zpkgDir, "gnu.org/bash", "bash")
 	if err := artifact.SetupScratchRootfsAt(o.Root,
@@ -572,7 +588,8 @@ func stageBuilder(o stageOptions) error {
 		stubReport, badStubs := auditStubTargets(o.Root)
 		o.Log(stubReport)
 		if badStubs > 0 {
-			return fmt.Errorf("stub targets: %d stub(s) in /usr/bin exec a file that cannot start (listed above); the closure installed a stub without the file, or without its loader", badStubs)
+			return refuse(fmt.Sprintf("stub targets: %d stub(s) in /usr/bin exec a file that cannot start (listed above); the closure installed a stub without the file, or without its loader", badStubs),
+				stubRefusals(o.Root)...)
 		}
 		return nil
 	}
@@ -629,7 +646,8 @@ func stageBuilder(o stageOptions) error {
 	census := censusLoader(o, zpkgDir)
 	o.Log(census.report("builder", zpkgDir))
 	if missing := len(census.unresolved); o.RequireSonames && missing > 0 {
-		return fmt.Errorf("--require-sonames: %d soname(s) are NEEDED and not on the loader path of the binary that needs them (listed above); a tool that wants one exits 127 when a build first runs it — close the closure, or stage the missing library", missing)
+		return refuse(fmt.Sprintf("--require-sonames: %d soname(s) are NEEDED and not on the loader path of the binary that needs them (listed above); a tool that wants one exits 127 when a build first runs it — close the closure, or stage the missing library", missing),
+			census.refusals()...)
 	}
 	if o.Container {
 		n, err := writeLdSoConf(o, zpkgDir)
@@ -643,7 +661,8 @@ func stageBuilder(o stageOptions) error {
 		// a second glibc (seedglibc.go).
 		seedPrefix, err := stageSeedGlibc(o, zpkgDir, closure)
 		if err != nil {
-			return fmt.Errorf("seed glibc: %w", err)
+			return refuse("seed glibc: "+err.Error(), stageRefusal{Code: codeSeedGlibcUnstaged,
+				File: filepath.Join(zpkgDir, artifact.GlibcProject), Expected: "the seed glibc named by pass-1 ledger sha256:" + o.Pass1Ledger, Detail: "seed glibc: " + err.Error()})
 		}
 		o.Log(fmt.Sprintf("builder: seed glibc staged at %s — a build environment only, never a dependency, never published", guestPath(seedPrefix, zpkgDir)))
 		if err := auditStubs(); err != nil {

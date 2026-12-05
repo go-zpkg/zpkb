@@ -221,6 +221,18 @@ func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, ski
 	}
 }
 
+// refusals is one STAGE-SONAME-UNRESOLVED per (binary, soname) the loader
+// cannot satisfy.
+func (c loaderCensus) refusals() []stageRefusal {
+	var out []stageRefusal
+	for n, askers := range c.unresolved {
+		for _, a := range askers {
+			out = append(out, stageRefusal{Code: codeSonameUnresolved, File: a, Expected: n})
+		}
+	}
+	return out
+}
+
 // report is the census line, in the shape reportSonames gives.
 func (c loaderCensus) report(who, trim string) string {
 	if len(c.unresolved) == 0 {
