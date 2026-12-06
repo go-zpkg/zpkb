@@ -109,7 +109,11 @@ func lsRefsDo(url, contentType string, body []byte, repoURL string) ([]byte, err
 		req.Header.Set("Content-Type", contentType)
 		req.Header.Set("Accept", "application/x-git-upload-pack-result")
 	}
-	resp, err := httpDoRetrying(req)
+	// Retries yes, the per-host breaker no: the breaker is per HOST, and one
+	// repository of github.com that timed out says nothing about the next one;
+	// opening the circuit would turn every later listing of the run into a
+	// warning and hide real pin gaps.
+	resp, err := httpDoRetryingAttempts(req)
 	if err != nil {
 		return nil, fmt.Errorf("versions: ls-remote %s: %w", repoURL, err)
 	}
@@ -120,8 +124,11 @@ func lsRefsDo(url, contentType string, body []byte, repoURL string) ([]byte, err
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(lsRefsMaxBody)+1))
 	if err != nil {
 		if httpretry.Transient(err, 0) {
+			// A body that stopped arriving is the host not delivering its answer.
 			return nil, fmt.Errorf("versions: ls-remote %s: %w", repoURL, &TransientError{Host: req.URL.Host, Attempts: 1, Err: err})
 		}
+		// A body that arrived but cannot be read (a corrupt gzip or flate
+		// stream, an HTTP/2 stream error) is an answer: go-git is asked instead.
 		return nil, nil
 	}
 	if len(data) > lsRefsMaxBody {

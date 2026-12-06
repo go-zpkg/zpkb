@@ -339,6 +339,71 @@ func TestLsRemoteTagsV2BoundsTheBody(t *testing.T) {
 	}
 }
 
+// A 200 whose body cannot be decoded (a corrupt gzip stream) is an answer, not
+// a host that failed to deliver: it falls back to go-git and is NOT transient.
+func TestLsRemoteTagsV2CorruptGzipFallsBackAndIsNotTransient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = w.Write([]byte("this is not a gzip stream"))
+			return
+		}
+		_, _ = w.Write(v2Adv())
+	}))
+	defer srv.Close()
+	tags, ok, err := lsRemoteTagsV2(srv.URL + "/repo")
+	if tags != nil || ok || err != nil || IsTransient(err) {
+		t.Fatalf("tags=%v ok=%v err=%v, want a silent fallback", tags, ok, err)
+	}
+	saveSeams(t)
+	old := gogitLsRemoteTags
+	t.Cleanup(func() { gogitLsRemoteTags = old })
+	gogitLsRemoteTags = func(string) ([]string, error) { return []string{"v1"}, nil }
+	got, err := lsRemoteTags(srv.URL + "/repo")
+	if err != nil || len(got) != 1 || got[0] != "v1" {
+		t.Fatalf("got %v err=%v, want go-git's listing", got, err)
+	}
+}
+
+// One repository of a host that timed out must not turn every other repository
+// of that host into a warning: the listing does not use the per-host breaker.
+func TestLsRemoteTagsATimedOutRepoDoesNotSilenceItsNeighbour(t *testing.T) {
+	breakerEnv(t)
+	saveSeams(t)
+	old := gogitLsRemoteTags
+	t.Cleanup(func() { gogitLsRemoteTags = old })
+	gogitLsRemoteTags = func(string) ([]string, error) {
+		t.Error("go-git ran")
+		return nil, nil
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/a/") {
+			<-r.Context().Done() // never answers
+			return
+		}
+		if r.Method == http.MethodPost {
+			var b bytes.Buffer
+			pktLine(&b, lsOID+" refs/tags/v2\n")
+			b.WriteString("0000")
+			_, _ = w.Write(b.Bytes())
+			return
+		}
+		_, _ = w.Write(v2Adv())
+	}))
+	defer srv.Close()
+	oldTimeout := lsRefsTimeout
+	lsRefsTimeout = 50 * time.Millisecond
+	t.Cleanup(func() { lsRefsTimeout = oldTimeout })
+	if _, err := lsRemoteTags(srv.URL + "/a/repo"); !IsTransient(err) {
+		t.Fatalf("repo A: err=%v, want a TransientError", err)
+	}
+	lsRefsTimeout = oldTimeout
+	tags, err := lsRemoteTags(srv.URL + "/b/repo")
+	if err != nil || len(tags) != 1 || tags[0] != "v2" {
+		t.Fatalf("repo B: tags=%v err=%v, want its own listing", tags, err)
+	}
+}
+
 // An error that is already a TransientError is returned as it is, not wrapped
 // again (its Host and Attempts say what happened).
 func TestTransientListErrKeepsAnExistingTransientError(t *testing.T) {
