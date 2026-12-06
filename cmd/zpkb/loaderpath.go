@@ -2,9 +2,12 @@ package main
 
 import (
 	"debug/elf"
+	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -69,15 +72,50 @@ func stagedPackages(zpkgDir string) []stagedPackage {
 
 // prefixLibDirs are the directories of a prefix the loader path takes from it:
 // the list artifact.LibDirs uses, `lib`, `lib64` and `lib/glibc-*`.
-func prefixLibDirs(prefix string) []string {
+//
+// Every path is resolved INSIDE root (resolveInRoot): a symlink of the staged
+// tree is the guest's, never the host's, so the host's /lib cannot answer for it.
+func prefixLibDirs(root, prefix string) []string {
 	var out []string
 	for _, d := range []string{"lib", "lib64"} {
-		if st, err := os.Stat(filepath.Join(prefix, d)); err == nil && st.IsDir() {
+		if _, ok := dirInRoot(root, filepath.Join(prefix, d)); ok {
 			out = append(out, filepath.Join(prefix, d))
 		}
 	}
-	g, _ := filepath.Glob(filepath.Join(prefix, "lib", "glibc-*"))
-	return append(out, g...)
+	if h, ok := dirInRoot(root, filepath.Join(prefix, "lib")); ok {
+		ents, _ := os.ReadDir(h) // an unreadable lib directory is the walk's refusal
+		for _, e := range ents {
+			if strings.HasPrefix(e.Name(), "glibc-") {
+				out = append(out, filepath.Join(prefix, "lib", e.Name()))
+			}
+		}
+	}
+	return out
+}
+
+// rootGuestPath is the path a host path under root has inside the rootfs, or
+// false when it is not under root.
+func rootGuestPath(root, host string) (string, bool) {
+	rel, err := filepath.Rel(root, host)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", false
+	}
+	return "/" + filepath.ToSlash(rel), true
+}
+
+// dirInRoot resolves the host path of a directory of the rootfs inside root and
+// reports whether it exists and is a directory.
+func dirInRoot(root, host string) (string, bool) {
+	g, ok := rootGuestPath(root, host)
+	if !ok {
+		return "", false
+	}
+	h, found := resolveInRoot(root, g)
+	st, err := os.Stat(h)
+	if found && err == nil && st.IsDir() {
+		return h, true
+	}
+	return "", false
 }
 
 // loaderBase are the directories that hold libc.so.6 (a file or a link).
@@ -99,8 +137,15 @@ func loaderBase(zpkgDir string) []string {
 
 // expandOrigin turns the DT_RPATH/DT_RUNPATH strings of the binary at path into
 // directories of the rootfs.
-func expandOrigin(entries []string, path, root string) []string {
-	origin := filepath.Dir(path)
+//
+// ⛔ CONFINED TO THE ROOTFS. $ORIGIN is the GUEST directory of the binary, the
+// result is cleaned as a guest path ("/.." is "/") and only then placed under
+// root, so `$ORIGIN/../../../..` or `/zpkg/../../..` cannot name a host directory.
+func expandOrigin(entries []string, bin, root string) []string {
+	origin, ok := rootGuestPath(root, filepath.Dir(bin))
+	if !ok {
+		origin = "/"
+	}
 	var out []string
 	for _, e := range entries {
 		for _, part := range strings.Split(e, ":") {
@@ -109,23 +154,27 @@ func expandOrigin(entries []string, path, root string) []string {
 			}
 			part = strings.NewReplacer("${ORIGIN}", origin, "$ORIGIN", origin,
 				"${LIB}", "lib64", "$LIB", "lib64", "${PLATFORM}", "", "$PLATFORM", "").Replace(part)
-			if !filepath.IsAbs(part) {
+			if !strings.HasPrefix(part, "/") {
 				continue // a relative entry depends on the cwd: not a place to count on
 			}
-			if !strings.HasPrefix(part, origin) && !strings.HasPrefix(part, root) {
-				part = filepath.Join(root, part)
-			}
-			out = append(out, filepath.Clean(part))
+			out = append(out, filepath.Join(root, filepath.FromSlash(path.Clean(part))))
 		}
 	}
 	return out
 }
 
-// hasLib reports whether dir holds a library called name. A link counts by its
-// NAME: its target is a guest path that does not exist on the host staging it.
-func hasLib(dir, name string) bool {
-	_, err := os.Lstat(filepath.Join(dir, name))
-	return err == nil
+// hasLib reports whether dir holds a library called name, resolved INSIDE root
+// the way the guest's kernel would: a link whose target is absent (a dangling
+// link) is ABSENT, an absolute link is read from root, never from the host's /,
+// and a directory is not a library.
+func hasLib(root, dir, name string) bool {
+	g, ok := rootGuestPath(root, dir)
+	if !ok {
+		return false
+	}
+	h, found := resolveInRoot(root, path.Join(g, name))
+	st, err := os.Lstat(h)
+	return found && err == nil && !st.IsDir()
 }
 
 // loaderCensus is what the loader would not find. needed and unresolved map a
@@ -133,31 +182,60 @@ func hasLib(dir, name string) bool {
 // on.
 type loaderCensus struct {
 	needed, unresolved map[string][]string
+	st                 *censusState // what the census could not read or would not read
+}
+
+// censusState is shared by every scan of one census.
+type censusState struct {
+	problems []stageRefusal
+	files    int
+	stopped  bool
+}
+
+// The census reads at most censusMaxFiles regular files, and no ELF larger than
+// censusMaxBytes: a staged tree is signed artifacts, but a hostile or broken one
+// must be refused with a code (STAGE-CENSUS-BOUND), not scanned for an hour or
+// read until memory runs out. A glibc or LLVM library is far below both.
+var (
+	censusMaxFiles       = 4_000_000
+	censusMaxBytes int64 = 4 << 30
+)
+
+// Seams, so a test can pose a directory or a file the census cannot read on any
+// platform.
+var (
+	censusWalk = filepath.WalkDir
+	censusOpen = func(p string) (censusFile, error) { return os.Open(p) }
+)
+
+// problem records a refusal the census owes: it never skips what it cannot read.
+func (c loaderCensus) problem(code, file, expected, detail string) {
+	c.st.problems = append(c.st.problems, stageRefusal{Code: code, File: file, Expected: expected, Detail: detail})
 }
 
 // censusLoader resolves every DT_NEEDED of every ELF of the rootfs the way ld.so
 // does for that binary (see above).
 func censusLoader(o stageOptions, zpkgDir string) loaderCensus {
-	c := loaderCensus{needed: map[string][]string{}, unresolved: map[string][]string{}}
+	c := loaderCensus{needed: map[string][]string{}, unresolved: map[string][]string{}, st: &censusState{}}
 	base := loaderBase(zpkgDir)
 	pkgs := stagedPackages(zpkgDir)
 	scan := c.scanner(o)
 	for _, pkg := range pkgs {
 		env := append([]string(nil), base...)
-		env = append(env, prefixLibDirs(pkg.path)...)
+		env = append(env, prefixLibDirs(o.Root, pkg.path)...)
 		if deps, err := depClosureOf(pkg.proj, pkg.ver, o.OS, o.Arch); err != nil {
 			// Without the declared dependencies every cross-package reference would
 			// read as unresolved; the package's own dependencies are unknown, so
 			// say so and take every staged package's directories instead.
 			o.Log(fmt.Sprintf("builder: loader path of %s %s: declared dependencies unreadable (%v); every staged library directory is counted", pkg.proj, pkg.ver, err))
 			for _, other := range pkgs {
-				env = append(env, prefixLibDirs(other.path)...)
+				env = append(env, prefixLibDirs(o.Root, other.path)...)
 			}
 		} else {
 			for _, r := range deps {
 				m, _ := filepath.Glob(filepath.Join(zpkgDir, filepath.FromSlash(r.Project), "v"+r.Version.Raw+"-h*"))
 				for _, dp := range m {
-					env = append(env, prefixLibDirs(dp)...)
+					env = append(env, prefixLibDirs(o.Root, dp)...)
 				}
 			}
 		}
@@ -176,8 +254,15 @@ func censusLoader(o stageOptions, zpkgDir string) loaderCensus {
 // under a directory against env, and records the result in c.
 func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, skip map[string]bool) {
 	return func(top string, env []string, skip map[string]bool) {
-		_ = filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
+		if c.st.stopped {
+			return
+		}
+		_ = censusWalk(top, func(p string, d fs.DirEntry, err error) error {
 			if err != nil {
+				if p == top && errors.Is(err, fs.ErrNotExist) {
+					return nil // nothing staged here: nothing to resolve
+				}
+				c.problem(codeCensusUnreadable, p, "a readable directory or file", err.Error())
 				return nil
 			}
 			if d.IsDir() {
@@ -189,14 +274,23 @@ func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, ski
 			if !d.Type().IsRegular() {
 				return nil
 			}
-			f, err := elf.Open(p)
-			if err != nil {
+			if c.st.files++; c.st.files > censusMaxFiles {
+				c.st.stopped = true
+				c.problem(codeCensusBound, top, fmt.Sprintf("at most %d files", censusMaxFiles), "the staged tree holds more files than the census reads; it stopped there")
+				return fs.SkipAll
+			}
+			f, fh, ok := c.openELF(p)
+			if !ok {
 				return nil
 			}
-			defer f.Close()
-			libs, _ := f.DynString(elf.DT_NEEDED) // unreadable or none: nothing to resolve
-			rpath, _ := f.DynString(elf.DT_RPATH)
-			runpath, _ := f.DynString(elf.DT_RUNPATH)
+			defer fh.Close()
+			libs, err1 := f.DynString(elf.DT_NEEDED)
+			rpath, err2 := f.DynString(elf.DT_RPATH)
+			runpath, err3 := f.DynString(elf.DT_RUNPATH)
+			if err := errors.Join(err1, err2, err3); err != nil {
+				c.problem(codeCensusUnreadable, p, "a readable dynamic section", err.Error())
+				return nil
+			}
 			var dirs []string
 			if len(runpath) == 0 { // ld.so ignores DT_RPATH when DT_RUNPATH exists
 				dirs = append(dirs, expandOrigin(rpath, p, o.Root)...)
@@ -207,7 +301,7 @@ func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, ski
 				c.needed[l] = append(c.needed[l], p)
 				found := strings.Contains(l, "/") // a path is opened as it is, not searched
 				for _, dir := range dirs {
-					if found || hasLib(dir, l) {
+					if found || hasLib(o.Root, dir, l) {
 						found = true
 						break
 					}
@@ -219,6 +313,67 @@ func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, ski
 			return nil
 		})
 	}
+}
+
+// openELF opens the regular file at p and returns it as an ELF, or false when it
+// is not one (a script, text, data: the first four bytes are not the ELF magic).
+// A file that cannot be opened or read, an ELF the parser rejects (a truncated
+// one), or one over censusMaxBytes is recorded as a refusal, never skipped.
+func (c loaderCensus) openELF(p string) (*elf.File, censusFile, bool) {
+	fh, err := censusOpen(p)
+	if err != nil {
+		c.problem(codeCensusUnreadable, p, "a readable file", err.Error())
+		return nil, nil, false
+	}
+	var magic [4]byte
+	if n, err := fh.ReadAt(magic[:], 0); n < len(magic) || string(magic[:]) != elf.ELFMAG {
+		if n < len(magic) && err != nil && err != io.EOF {
+			c.problem(codeCensusUnreadable, p, "a readable file", err.Error())
+		}
+		fh.Close()
+		return nil, nil, false
+	}
+	st, err := fh.Stat()
+	if err != nil {
+		c.problem(codeCensusUnreadable, p, "a readable file", err.Error())
+		fh.Close()
+		return nil, nil, false
+	}
+	if st.Size() > censusMaxBytes {
+		c.problem(codeCensusBound, p, fmt.Sprintf("an ELF of at most %d bytes", censusMaxBytes), fmt.Sprintf("an ELF of %d bytes", st.Size()))
+		fh.Close()
+		return nil, nil, false
+	}
+	f, err := elf.NewFile(fh)
+	if err != nil {
+		c.problem(codeCensusUnreadable, p, "a well-formed ELF", err.Error())
+		fh.Close()
+		return nil, nil, false
+	}
+	return f, fh, true
+}
+
+// censusFile is what the census needs of an open file; a test substitutes one
+// that fails to read.
+type censusFile interface {
+	io.ReaderAt
+	io.Closer
+	Stat() (fs.FileInfo, error)
+}
+
+// refusals is one STAGE-SONAME-UNRESOLVED per (binary, soname) the loader
+// cannot satisfy, then what the census could not read or would not read.
+func (c loaderCensus) refusals() []stageRefusal {
+	var out []stageRefusal
+	if c.st != nil {
+		out = append(out, c.st.problems...)
+	}
+	for n, askers := range c.unresolved {
+		for _, a := range askers {
+			out = append(out, stageRefusal{Code: codeSonameUnresolved, File: a, Expected: n})
+		}
+	}
+	return out
 }
 
 // report is the census line, in the shape reportSonames gives.
@@ -338,7 +493,7 @@ func carryNeeded(o stageOptions, zpkgDir, dir, src string, done map[string]bool)
 	f.Close()
 	made := 0
 	for _, l := range libs {
-		if done[l] || strings.Contains(l, "/") || hasLib(dir, l) {
+		if done[l] || strings.Contains(l, "/") || hasLib(o.Root, dir, l) {
 			continue
 		}
 		done[l] = true
