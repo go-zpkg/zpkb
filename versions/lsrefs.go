@@ -119,10 +119,8 @@ func lsRefsDo(url, contentType string, body []byte, repoURL string) ([]byte, err
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(lsRefsMaxBody)+1))
 	if err != nil {
-		if httpretry.Transient(err, 0) {
-			return nil, fmt.Errorf("versions: ls-remote %s: %w", repoURL, &TransientError{Host: req.URL.Host, Attempts: 1, Err: err})
-		}
-		return nil, nil
+		// A body that stopped arriving is the host not delivering its answer.
+		return nil, fmt.Errorf("versions: ls-remote %s: %w", repoURL, &TransientError{Host: req.URL.Host, Attempts: 1, Err: err})
 	}
 	if len(data) > lsRefsMaxBody {
 		return nil, nil
