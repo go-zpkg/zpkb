@@ -153,24 +153,6 @@ func TestStageCheckWithoutAScratchDirectoryIsExit2(t *testing.T) {
 	}
 }
 
-// Only the flags before "--" are the command's own.
-func TestHasFlagStopsAtTheSeparator(t *testing.T) {
-	for _, c := range []struct {
-		args []string
-		want bool
-	}{
-		{[]string{"--out", "x"}, true},
-		{[]string{"-out=x"}, true},
-		{[]string{"--", "--out"}, false},
-		{[]string{"--platform", "p", "--", "--out"}, false},
-		{nil, false},
-	} {
-		if got := hasFlag(c.args, "out"); got != c.want {
-			t.Errorf("hasFlag(%v) = %v, want %v", c.args, got, c.want)
-		}
-	}
-}
-
 // Offenders are listed by code, then by file: the order a reader scans them in.
 func TestRefuseSortsByCodeThenFile(t *testing.T) {
 	err := refuse("h",
@@ -498,31 +480,71 @@ func TestStageCheckRefusesAStrayWordAndTheSpacedBoolean(t *testing.T) {
 	wantLine(t, e, codeArgUnexpected, "file=false")
 }
 
-// Booleans are read the way the flag package reads them.
-func TestBoolFlagReadsLikeTheFlagPackage(t *testing.T) {
-	for _, c := range []struct {
-		args       []string
-		val, given bool
-	}{
-		{[]string{"--dry-run"}, true, true},
-		{[]string{"-dry-run", "false"}, true, true},
-		{[]string{"--dry-run=false"}, false, true},
-		{[]string{"--dry-run=0"}, false, true},
-		{[]string{"--dry-run=maybe"}, true, true},
-		{[]string{"--platform", "p", "--", "--dry-run"}, false, false},
-		{[]string{"x", "--other"}, false, false},
-	} {
-		if v, g := boolFlag(c.args, "dry-run"); v != c.val || g != c.given {
-			t.Errorf("boolFlag(%v) = %v,%v want %v,%v", c.args, v, g, c.val, c.given)
+// ⛔ review of #593 (D2, D3): a repeated flag was read by stagecheck's own parser
+// as the FIRST copy and by the builder (Go's flag package) as the LAST. One
+// parser now: the judge and the builder read the same value.
+func TestStageCheckRepeatedFlagsLastWinsLikeTheBuilder(t *testing.T) {
+	// D2: the last --dry-run is true, so nothing would be staged: refused.
+	staged := false
+	oldB := stageBuild
+	t.Cleanup(func() { stageBuild = oldB })
+	stageBuild = func([]string, io.Writer, io.Writer) int { staged = true; return 0 }
+	for _, a := range [][]string{{"--dry-run=false", "--dry-run"}, {"--dry-run=false", "--dry-run=true"}} {
+		if rc, e := stageCheck(t, a...); rc != 2 || staged {
+			t.Errorf("%v: rc = %d staged = %v: %s", a, rc, staged, e)
+		}
+	}
+	// ... and the last --dry-run=false is a real run.
+	if rc, e := stageCheck(t, "--dry-run", "--dry-run=false", "--out", "/o"); rc != 0 || !staged {
+		t.Errorf("--dry-run --dry-run=false: rc = %d staged = %v: %s", rc, staged, e)
+	}
+	// D3: the last --pass1-ledger-sha256 names a ledger, so origin IS asked.
+	asked := stubStageAndOrigin(t, 0, 1, "origin: refused\n")
+	rc, e := stageCheck(t, "--out", "/o", "--pass1-ledger-sha256=", "--pass1-ledger-sha256", ledgerHex)
+	if rc != 1 || len(*asked) == 0 {
+		t.Errorf("D3: rc = %d origin asked %v: %s", rc, *asked, e)
+	}
+	// The last --pass1-ledger-sha256 empty: pass 1, no origin, as the builder reads it.
+	asked = stubStageAndOrigin(t, 0, 1, "origin: never asked\n")
+	if rc, e := stageCheck(t, "--out", "/o", "--pass1-ledger-sha256", ledgerHex, "--pass1-ledger-sha256="); rc != 0 || len(*asked) != 0 {
+		t.Errorf("empty last: rc = %d asked %v: %s", rc, *asked, e)
+	}
+}
+
+// A repeated --out: origin reads the directory the builder writes.
+func TestStageCheckRepeatedOutIsOneDirectory(t *testing.T) {
+	var built []string
+	oldB, oldO := stageBuild, originSeeded
+	t.Cleanup(func() { stageBuild, originSeeded = oldB, oldO })
+	stageBuild = func(args []string, _, _ io.Writer) int { built = args; return 0 }
+	var asked []string
+	originSeeded = func(args []string, _, _ io.Writer) int { asked = args; return 0 }
+	if rc, e := stageCheck(t, "--out", "/a", "--out=/b", "--pass1-ledger-sha256", ledgerHex); rc != 0 {
+		t.Fatalf("rc = %d: %s", rc, e)
+	}
+	if got := strings.Join(built, " "); !strings.Contains(got, "--out=/b") || strings.Contains(got, "/a") {
+		t.Errorf("builder args %v, want the last --out only", built)
+	}
+	if len(asked) < 3 || asked[2] != "/b/zpkg" {
+		t.Errorf("origin asked %v, want --root /b/zpkg", asked)
+	}
+}
+
+// A command line that does not parse is a usage error, before anything runs.
+func TestStageCheckRefusesAnUnparsableLine(t *testing.T) {
+	called := false
+	oldB := stageBuild
+	t.Cleanup(func() { stageBuild = oldB })
+	stageBuild = func([]string, io.Writer, io.Writer) int { called = true; return 0 }
+	for _, a := range []string{"--dry-run=maybe", "--nonesuch", "--out"} {
+		if rc, _ := stageCheck(t, a); rc != 2 || called {
+			t.Errorf("%s: rc = %d, builder called = %v", a, rc, called)
 		}
 	}
 }
 
 // A flag VALUE that spells a flag name is not that flag.
 func TestStageCheckFlagValueIsNotAFlag(t *testing.T) {
-	if hasFlag([]string{"--toolchain", "require-sonames"}, "require-sonames") {
-		t.Error("a value matched as a flag")
-	}
 	var got []string
 	old := stageBuild
 	t.Cleanup(func() { stageBuild = old })
@@ -548,29 +570,14 @@ func TestRefusalLineIsOneLine(t *testing.T) {
 	}
 }
 
-func TestStripFlagAndFlagValue(t *testing.T) {
-	v, rest := stripFlag([]string{"--a", "1", "--seed-ledger-sha256", "x", "--b=2", "--", "--seed-ledger-sha256", "y"}, "seed-ledger-sha256")
-	if v != "x" || strings.Join(rest, " ") != "--a 1 --b=2 -- --seed-ledger-sha256 y" {
-		t.Errorf("stripFlag: %q %v", v, rest)
+// --seed-ledger-sha256 is stagecheck's own and the last copy wins.
+func TestStageCheckSeedLedgerLastWins(t *testing.T) {
+	asked := stubStageAndOrigin(t, 0, 0, "")
+	if rc, e := stageCheck(t, "--out", "/o", "--pass1-ledger-sha256", ledgerHex, "--seed-ledger-sha256", "x", "--seed-ledger-sha256=z"); rc != 0 {
+		t.Fatalf("rc = %d: %s", rc, e)
 	}
-	v, rest = stripFlag([]string{"-seed-ledger-sha256=z", "k"}, "seed-ledger-sha256")
-	if v != "z" || strings.Join(rest, " ") != "k" {
-		t.Errorf("stripFlag =: %q %v", v, rest)
-	}
-	for _, c := range []struct {
-		args []string
-		val  string
-		ok   bool
-	}{
-		{[]string{"--out", "x"}, "x", true},
-		{[]string{"--out=y"}, "y", true},
-		{[]string{"out", "x"}, "", false},
-		{[]string{"--", "--out", "x"}, "", false},
-		{[]string{"--out"}, "", false},
-	} {
-		if v, ok := flagValue(c.args, "out"); v != c.val || ok != c.ok {
-			t.Errorf("flagValue(%v) = %q, %v", c.args, v, ok)
-		}
+	if got := strings.Join(*asked, " "); !strings.HasSuffix(got, "--seed-ledger-sha256 z") {
+		t.Errorf("origin asked %q", got)
 	}
 }
 

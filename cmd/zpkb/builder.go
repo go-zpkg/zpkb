@@ -32,32 +32,14 @@ import (
 func runBuilder(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("builder", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	out := fs.String("out", "", "directory to stage the rootfs in (required)")
-	platform := fs.String("platform", envOr("PLATFORM", "linux/aarch64"), "target os/arch")
-	toolchain := fs.String("toolchain", "", "file listing the toolchain packages, one `project[constraint]` per line (default: the built-in list)")
-	bkBin := fs.String("zpkb", "", "path to a target-arch zpkb binary to install at /usr/local/bin/zpkb")
-	zpkxBin := fs.String("zpkx", "", "path to a target-arch zpkx binary to install at /usr/local/bin/zpkx")
-	dist := fs.String("dist", "", "artifact registry to install from (default $ZPKG_DIST)")
-	overlay := fs.String("overlay", "", "pantry overlay consulted before the upstream pantry (default $ZPKG_RECIPES_OVERLAY)")
-	microvm := fs.Bool("microvm", false, "also write .weft-microvm/config.json so `weft microvm run` can boot the directory as-is")
-	container := fs.Bool("container", false, "also write /etc/ld.so.conf listing every staged library directory, so the tree runs as a CONTAINER root and not only under bk's build wrapper")
-	requireSonames := fs.Bool("require-sonames", false, "refuse (exit 1) when a staged ELF NEEDS a soname no staged artifact provides, instead of only reporting it: the seed's runtime closure must be complete BEFORE a build runs its tools. ON by default with --seed-from (pass --require-sonames=false to only report)")
-	dryRun := fs.Bool("dry-run", false, "resolve the toolchain closure for --platform, print it, and stage nothing")
-	seedFrom := fs.String("seed-from", "", "install the toolchain from this registry as a SEED: its signatures are verified, each artifact is recorded in --seed-ledger, and it is a build environment only — never a dependency source, never published. The rootfs of a bootstrap pass")
-	seedLedger := fs.String("seed-ledger", "", "append each seed artifact installed to this ledger file (needs --seed-from)")
-	pass1Flag := fs.String("pass1-ledger-sha256", "", "this rootfs is made of the outputs of a seed pass whose ledger has this digest (sha256:<hex>): ALSO stage the exact seed glibc that pass's provenance names, at its real hashed path, so the loader its binaries carry as PT_INTERP exists. Build environment only: marked as a seed prefix, never a dependency, never published, and the closure's glibc stays the one a build links against")
+	bf := defineBuilderFlags(fs)
+	out, platform, toolchain, bkBin, zpkxBin := bf.out, bf.platform, bf.toolchain, bf.bkBin, bf.zpkxBin
+	dist, overlay, microvm, container := bf.dist, bf.overlay, bf.microvm, bf.container
+	requireSonames, dryRun, seedFrom, seedLedger, pass1Flag := bf.requireSonames, bf.dryRun, bf.seedFrom, bf.seedLedger, bf.pass1Flag
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	// ⛔ Go's flag parser STOPS at the first word that is not a flag, and a flag
-	// after it is never read: `--dry-run false` is the boolean `--dry-run` and a
-	// stray word, and `stray --pass1-ledger-sha256 X` drops pass 2 silently. The
-	// builder takes no positional argument, so a stray word is refused rather than
-	// ignored (STAGE-ARGUMENT-UNEXPECTED).
-	if fs.NArg() != 0 {
-		reportStageError(stderr, refuse("unexpected argument: flags take no separate value for a boolean (write --flag=false) and the builder takes no positional argument",
-			stageRefusal{Code: codeArgUnexpected, File: fs.Arg(0), Expected: "no positional argument; boolean flags as --flag or --flag=false",
-				Detail: fmt.Sprintf("%d argument(s) after the flags were ignored by the flag parser, first %q", fs.NArg(), fs.Arg(0))}))
+	if refuseStrayArgs(fs, stderr) {
 		return 2
 	}
 	pass1, err := normalizePass1Ledger(*pass1Flag)
@@ -108,6 +90,50 @@ func runBuilder(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return code
+}
+
+// builderFlags are the values `zpkb builder` and `zpkb stagecheck` read: ONE
+// definition, so a command line means the same to the judge and to the builder
+// (repeated flags: the last wins, as Go's flag package has it).
+type builderFlags struct {
+	out, platform, toolchain, bkBin, zpkxBin, dist, overlay *string
+	microvm, container, requireSonames, dryRun              *bool
+	seedFrom, seedLedger, pass1Flag                         *string
+}
+
+func defineBuilderFlags(fs *flag.FlagSet) *builderFlags {
+	return &builderFlags{
+		out:            fs.String("out", "", "directory to stage the rootfs in (required)"),
+		platform:       fs.String("platform", envOr("PLATFORM", "linux/aarch64"), "target os/arch"),
+		toolchain:      fs.String("toolchain", "", "file listing the toolchain packages, one `project[constraint]` per line (default: the built-in list)"),
+		bkBin:          fs.String("zpkb", "", "path to a target-arch zpkb binary to install at /usr/local/bin/zpkb"),
+		zpkxBin:        fs.String("zpkx", "", "path to a target-arch zpkx binary to install at /usr/local/bin/zpkx"),
+		dist:           fs.String("dist", "", "artifact registry to install from (default $ZPKG_DIST)"),
+		overlay:        fs.String("overlay", "", "pantry overlay consulted before the upstream pantry (default $ZPKG_RECIPES_OVERLAY)"),
+		microvm:        fs.Bool("microvm", false, "also write .weft-microvm/config.json so `weft microvm run` can boot the directory as-is"),
+		container:      fs.Bool("container", false, "also write /etc/ld.so.conf listing every staged library directory, so the tree runs as a CONTAINER root and not only under bk's build wrapper"),
+		requireSonames: fs.Bool("require-sonames", false, "refuse (exit 1) when a staged ELF NEEDS a soname no staged artifact provides, instead of only reporting it: the seed's runtime closure must be complete BEFORE a build runs its tools. ON by default with --seed-from (pass --require-sonames=false to only report)"),
+		dryRun:         fs.Bool("dry-run", false, "resolve the toolchain closure for --platform, print it, and stage nothing"),
+		seedFrom:       fs.String("seed-from", "", "install the toolchain from this registry as a SEED: its signatures are verified, each artifact is recorded in --seed-ledger, and it is a build environment only — never a dependency source, never published. The rootfs of a bootstrap pass"),
+		seedLedger:     fs.String("seed-ledger", "", "append each seed artifact installed to this ledger file (needs --seed-from)"),
+		pass1Flag:      fs.String("pass1-ledger-sha256", "", "this rootfs is made of the outputs of a seed pass whose ledger has this digest (sha256:<hex>): ALSO stage the exact seed glibc that pass's provenance names, at its real hashed path, so the loader its binaries carry as PT_INTERP exists. Build environment only: marked as a seed prefix, never a dependency, never published, and the closure's glibc stays the one a build links against"),
+	}
+}
+
+// refuseStrayArgs reports whether a stray word followed the flags, and says so.
+// ⛔ Go's flag parser STOPS at the first word that is not a flag, and a flag
+// after it is never read: `--dry-run false` is the boolean `--dry-run` and a
+// stray word, and `stray --pass1-ledger-sha256 X` drops pass 2 silently. The
+// builder takes no positional argument, so a stray word is refused rather than
+// ignored (STAGE-ARGUMENT-UNEXPECTED).
+func refuseStrayArgs(fs *flag.FlagSet, stderr io.Writer) bool {
+	if fs.NArg() == 0 {
+		return false
+	}
+	reportStageError(stderr, refuse("unexpected argument: flags take no separate value for a boolean (write --flag=false) and the builder takes no positional argument",
+		stageRefusal{Code: codeArgUnexpected, File: fs.Arg(0), Expected: "no positional argument; boolean flags as --flag or --flag=false",
+			Detail: fmt.Sprintf("%d argument(s) after the flags were ignored by the flag parser, first %q", fs.NArg(), fs.Arg(0))}))
+	return true
 }
 
 // isSeedPass says the rootfs belongs to a seed pass: it IS the seed (--seed-from,

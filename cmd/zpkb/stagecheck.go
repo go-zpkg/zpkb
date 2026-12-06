@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -29,18 +30,48 @@ func runStageCheck(args []string, stdout, stderr io.Writer) int {
 			"stages a scratch rootfs exactly as `zpkb builder` does, builds nothing, and refuses with STAGE-* codes (see docs/stagecheck.md). exit 0 ok, 1 refused, 2 usage")
 		return 0
 	}
-	args = append([]string(nil), args...)
+	// ⛔ ONE parser. stagecheck judges the command line and the builder runs it:
+	// they must read the same values. The line is parsed ONCE, with the builder's
+	// own flag definitions (the last copy of a repeated flag wins), and the
+	// builder is handed the values stagecheck judged, not the original words.
+	fs := flag.NewFlagSet("stagecheck", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	bf := defineBuilderFlags(fs)
+	// --seed-ledger-sha256 is stagecheck's own: the ledger the origin claims must
+	// name. The builder does not know it.
+	want := fs.String("seed-ledger-sha256", "", "the ledger digest origin must find in every seed claim (needs --pass1-ledger-sha256)")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if refuseStrayArgs(fs, stderr) {
+		return 2
+	}
+	set := map[string]bool{}
+	var bargs []string
+	fs.Visit(func(f *flag.Flag) {
+		set[f.Name] = true
+		if f.Name != "seed-ledger-sha256" {
+			bargs = append(bargs, "--"+f.Name+"="+f.Value.String())
+		}
+	})
 	// A dry run stages nothing, so "ok" would be a pass for the wrong reason.
-	// Read as Go's flag package reads a boolean: bare --dry-run is true and never
-	// takes the next word (`--dry-run false` is true plus a stray word).
-	if v, given := boolFlag(args, "dry-run"); given && v {
+	if *bf.dryRun {
 		fmt.Fprintln(stderr, "stagecheck: --dry-run stages nothing, so there is nothing to check; drop it")
 		return 2
 	}
-	// The flags stagecheck adds go FIRST: Go's flag parser stops at the first
-	// positional argument, so one added at the end would silently not apply.
+	pass1, err := normalizePass1Ledger(*bf.pass1Flag)
+	if err != nil {
+		fmt.Fprintln(stderr, "stagecheck:", err)
+		return 2
+	}
+	if *want != "" && pass1 == "" {
+		fmt.Fprintln(stderr, "stagecheck: --seed-ledger-sha256 goes with --pass1-ledger-sha256: origin is only checked for a seed-pass rootfs")
+		return 2
+	}
+	// The flags stagecheck adds go FIRST.
 	var lead []string
-	if !hasFlag(args, "out") {
+	out := *bf.out
+	if !set["out"] {
 		dir, err := os.MkdirTemp("", "zpkb-stagecheck-")
 		if err != nil {
 			fmt.Fprintln(stderr, "stagecheck:", err)
@@ -48,19 +79,12 @@ func runStageCheck(args []string, stdout, stderr io.Writer) int {
 		}
 		defer os.RemoveAll(dir)
 		lead = append(lead, "--out", dir)
+		out = dir
 	}
-	if !hasFlag(args, "require-sonames") {
+	if !set["require-sonames"] {
 		lead = append(lead, "--require-sonames")
 	}
-	args = append(lead, args...)
-	// --seed-ledger-sha256 is stagecheck's own: the ledger the origin claims must
-	// name. The builder does not know it.
-	want, args := stripFlag(args, "seed-ledger-sha256")
-	if pass1, _ := flagValue(args, "pass1-ledger-sha256"); want != "" && pass1 == "" {
-		fmt.Fprintln(stderr, "stagecheck: --seed-ledger-sha256 goes with --pass1-ledger-sha256: origin is only checked for a seed-pass rootfs")
-		return 2
-	}
-	code := stageBuild(args, stdout, stderr)
+	code := stageBuild(append(lead, bargs...), stdout, stderr)
 	if code != 0 {
 		return code
 	}
@@ -68,8 +92,18 @@ func runStageCheck(args []string, stdout, stderr io.Writer) int {
 	// a verified seed claim whose bytes are the installed bytes. The same check as
 	// `zpkb origin --seeded --root`, run here so one stagecheck covers staging,
 	// origin and the soname census.
-	if pass1, _ := flagValue(args, "pass1-ledger-sha256"); pass1 != "" {
-		if rc := stageOriginCheck(args, want, stderr); rc != 0 {
+	if pass1 != "" {
+		oargs := []string{"--seeded", "--root", filepath.Join(out, guestZpkgDir)}
+		if set["platform"] {
+			oargs = append(oargs, "--platform", *bf.platform)
+		}
+		if set["dist"] {
+			oargs = append(oargs, "--dist", *bf.dist)
+		}
+		if *want != "" {
+			oargs = append(oargs, "--seed-ledger-sha256", *want)
+		}
+		if rc := stageOriginCheck(oargs, stderr); rc != 0 {
 			return rc
 		}
 	}
@@ -77,20 +111,9 @@ func runStageCheck(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// stageOriginCheck runs `origin --seeded --root <out>/zpkg` and turns its refusal
-// into one STAGE-ORIGIN-UNVERIFIED line per offender.
-func stageOriginCheck(args []string, want string, stderr io.Writer) int {
-	out, _ := flagValue(args, "out")
-	oargs := []string{"--seeded", "--root", filepath.Join(out, guestZpkgDir)}
-	if p, ok := flagValue(args, "platform"); ok {
-		oargs = append(oargs, "--platform", p)
-	}
-	if d, ok := flagValue(args, "dist"); ok {
-		oargs = append(oargs, "--dist", d)
-	}
-	if want != "" {
-		oargs = append(oargs, "--seed-ledger-sha256", want)
-	}
+// stageOriginCheck runs `origin` with oargs (--seeded --root <out>/zpkg …) and
+// turns its refusal into one STAGE-ORIGIN-UNVERIFIED line per offender.
+func stageOriginCheck(oargs []string, stderr io.Writer) int {
 	var oerr bytes.Buffer
 	rc := originSeeded(oargs, io.Discard, &oerr)
 	if rc == 0 {
@@ -114,87 +137,3 @@ var stageBuild = runBuilder
 
 // originSeeded is `zpkb origin`; a seam so a test does not need a registry.
 var originSeeded = runOrigin
-
-// flagValue returns the value of --name (also -name, --name=v), and whether it
-// was given, looking only before a "--".
-func flagValue(args []string, name string) (string, bool) {
-	for i, a := range args {
-		if a == "--" {
-			return "", false
-		}
-		t := strings.TrimLeft(a, "-")
-		if t == a {
-			continue
-		}
-		if t == name && i+1 < len(args) {
-			return args[i+1], true
-		}
-		if strings.HasPrefix(t, name+"=") {
-			return strings.TrimPrefix(t, name+"="), true
-		}
-	}
-	return "", false
-}
-
-// boolFlag reads a boolean flag the way Go's flag package does: --name and -name
-// are true and never take the next word; --name=v is strconv.ParseBool(v), and a
-// value that is not a boolean reads as true, so the caller refuses it (the flag
-// parser would reject it too). It looks only before a "--".
-func boolFlag(args []string, name string) (val, given bool) {
-	for _, a := range args {
-		if a == "--" {
-			return false, false
-		}
-		if !strings.HasPrefix(a, "-") {
-			continue
-		}
-		t := strings.TrimLeft(a, "-")
-		switch {
-		case t == name:
-			return true, true
-		case strings.HasPrefix(t, name+"="):
-			v, err := strconv.ParseBool(strings.TrimPrefix(t, name+"="))
-			return err != nil || v, true
-		}
-	}
-	return false, false
-}
-
-// stripFlag removes --name and its value from args and returns the value.
-func stripFlag(args []string, name string) (string, []string) {
-	var rest []string
-	val := ""
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		t := strings.TrimLeft(a, "-")
-		switch {
-		case a == "--":
-			return val, append(rest, args[i:]...)
-		case t != a && t == name && i+1 < len(args):
-			val = args[i+1]
-			i++
-		case t != a && strings.HasPrefix(t, name+"="):
-			val = strings.TrimPrefix(t, name+"=")
-		default:
-			rest = append(rest, a)
-		}
-	}
-	return val, rest
-}
-
-// hasFlag reports whether args names the flag, as -name, --name or either with =.
-func hasFlag(args []string, name string) bool {
-	for _, a := range args {
-		if a == "--" {
-			return false
-		}
-		if !strings.HasPrefix(a, "-") {
-			continue // a value or an argument, not a flag
-		}
-		a = strings.TrimLeft(a, "-")
-		if a == name || strings.HasPrefix(a, name+"=") {
-			return true
-		}
-	}
-	return false
-}
