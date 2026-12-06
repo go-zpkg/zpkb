@@ -342,7 +342,10 @@ func (e stageEntry) validate(plan *stagePlan) error {
 	if err := cleanStageString(label+" file", e.File, 1024); err != nil {
 		return err
 	}
-	if e.File == "" || !fs.ValidPath(e.File) || e.File == "." || strings.Contains(e.File, `\`) {
+	// fs.ValidPath refuses only a whole ".." element; "..tar.xz" or "a/..b"
+	// pass it. Like project, a file name never holds "..", so a later join or
+	// a reader that splits differently cannot see a parent reference in it.
+	if e.File == "" || !fs.ValidPath(e.File) || e.File == "." || strings.Contains(e.File, `\`) || strings.Contains(e.File, "..") {
 		return fmt.Errorf("%s: file %q is not a clean relative path", label, e.File)
 	}
 	if e.File == stagePlanName {
