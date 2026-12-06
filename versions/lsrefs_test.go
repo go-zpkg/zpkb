@@ -226,3 +226,136 @@ func TestLsRemoteTagsFallbackClassifiesGoGitErrors(t *testing.T) {
 		t.Fatalf("err=%v, want an answer, not a TransientError", err)
 	}
 }
+
+// v2Adv is a capability advertisement a v2 server sends.
+func v2Adv() []byte {
+	var b bytes.Buffer
+	pktLine(&b, "version 2\n")
+	pktLine(&b, "ls-refs=unborn\n")
+	b.WriteString("0000")
+	return b.Bytes()
+}
+
+func noFallbackWithErr(t *testing.T, url string) {
+	t.Helper()
+	tags, ok, err := lsRemoteTagsV2(url)
+	if tags != nil || ok || err != nil {
+		t.Fatalf("%s: tags=%v ok=%v err=%v, want a silent fallback", url, tags, ok, err)
+	}
+}
+
+// Only http(s) URLs are asked over HTTP; anything else is go-git's business.
+func TestLsRemoteTagsV2LeavesOtherSchemesToGoGit(t *testing.T) {
+	noFallbackWithErr(t, "git://127.0.0.1:1/x")
+	noFallbackWithErr(t, "ssh://127.0.0.1:1/x")
+	noFallbackWithErr(t, "/some/local/path")
+}
+
+// A URL that cannot even become a request falls back.
+func TestLsRemoteTagsV2BadURLFallsBack(t *testing.T) {
+	noFallbackWithErr(t, "http://[bad")
+}
+
+// A refused or missing advertisement is an answer: fall back, never parse it.
+func TestLsRemoteTagsV2NonOKAdvertisementFallsBack(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		_, _ = w.Write(v2Adv())
+	}))
+	defer srv.Close()
+	noFallbackWithErr(t, srv.URL+"/repo")
+}
+
+// The POST is refused: fall back.
+func TestLsRemoteTagsV2NonOKListingFallsBack(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			w.WriteHeader(http.StatusForbidden)
+			var b bytes.Buffer
+			pktLine(&b, lsOID+" refs/tags/a\n")
+			b.WriteString("0000")
+			_, _ = w.Write(b.Bytes())
+			return
+		}
+		_, _ = w.Write(v2Adv())
+	}))
+	defer srv.Close()
+	noFallbackWithErr(t, srv.URL+"/repo")
+}
+
+// The listing request itself never answered: transient, and the go-git
+// fallback (a bigger request to the same host) is NOT attempted.
+func TestLsRemoteTagsListingDeadlineIsTransientWithoutFallback(t *testing.T) {
+	saveSeams(t)
+	oldSleep, oldTimeout, oldGogit := sleepFn, lsRefsTimeout, gogitLsRemoteTags
+	sleepFn, lsRefsTimeout = func(time.Duration) {}, 50*time.Millisecond
+	gogitLsRemoteTags = func(string) ([]string, error) {
+		t.Error("go-git fallback ran after the host did not answer")
+		return nil, nil
+	}
+	t.Cleanup(func() { sleepFn, lsRefsTimeout, gogitLsRemoteTags = oldSleep, oldTimeout, oldGogit })
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+			return
+		}
+		_, _ = w.Write(v2Adv())
+	}))
+	t.Cleanup(func() { close(release); srv.Close() })
+	if _, err := lsRemoteTags(srv.URL + "/repo"); !IsTransient(err) {
+		t.Fatalf("err=%v, want a TransientError", err)
+	}
+}
+
+// A connection cut mid-body is the host failing to answer.
+func TestLsRemoteTagsV2CutBodyIsTransient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte("0008ab\n"))
+		panic(http.ErrAbortHandler)
+	}))
+	defer srv.Close()
+	_, ok, err := lsRemoteTagsV2(srv.URL + "/repo")
+	if ok || !IsTransient(err) {
+		t.Fatalf("ok=%v err=%v, want a TransientError", ok, err)
+	}
+}
+
+// What a server may send is bounded.
+func TestLsRemoteTagsV2BoundsTheBody(t *testing.T) {
+	old := lsRefsMaxBody
+	lsRefsMaxBody = 10
+	t.Cleanup(func() { lsRefsMaxBody = old })
+	srv, _, _ := v2Server(t, []string{"refs/tags/a"})
+	noFallbackWithErr(t, srv.URL+"/repo")
+	lsRefsMaxBody = old
+	if _, ok, err := lsRemoteTagsV2(srv.URL + "/repo"); !ok || err != nil {
+		t.Fatalf("ok=%v err=%v, want the listing once the bound allows it", ok, err)
+	}
+}
+
+// An error that is already a TransientError is returned as it is, not wrapped
+// again (its Host and Attempts say what happened).
+func TestTransientListErrKeepsAnExistingTransientError(t *testing.T) {
+	te := &TransientError{Host: "h", Attempts: 5, Err: context.DeadlineExceeded}
+	if got := transientListErr("https://other/x", te); got != error(te) {
+		t.Errorf("got %v, want the same error", got)
+	}
+	wrapped := fmt.Errorf("ctx: %w", te)
+	if got := transientListErr("https://other/x", wrapped); got != wrapped {
+		t.Errorf("got %v, want the same error", got)
+	}
+}
+
+// The v2 error reaches the caller unchanged in class.
+func TestLsRemoteTagsReturnsV2Tags(t *testing.T) {
+	srv, _, _ := v2Server(t, []string{"refs/tags/x", "refs/tags/y"})
+	tags, err := lsRemoteTags(srv.URL + "/repo")
+	if err != nil || !reflect.DeepEqual(tags, []string{"x", "y"}) {
+		t.Fatalf("tags=%v err=%v", tags, err)
+	}
+}

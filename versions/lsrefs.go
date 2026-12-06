@@ -20,7 +20,7 @@ var lsRefsTimeout = 60 * time.Second
 
 // lsRefsMaxBody bounds what a server may send back: tag names only, so this is
 // generous and still finite.
-const lsRefsMaxBody = 64 << 20
+var lsRefsMaxBody = 64 << 20
 
 // lsRemoteTags is the default gitLsRemoteTags: protocol v2 (tags only), and
 // go-git's full advertisement when the server does not speak it. Whichever
@@ -117,7 +117,7 @@ func lsRefsDo(url, contentType string, body []byte, repoURL string) ([]byte, err
 	if resp.StatusCode != http.StatusOK {
 		return nil, nil
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, lsRefsMaxBody+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(lsRefsMaxBody)+1))
 	if err != nil {
 		if httpretry.Transient(err, 0) {
 			return nil, fmt.Errorf("versions: ls-remote %s: %w", repoURL, &TransientError{Host: req.URL.Host, Attempts: 1, Err: err})
