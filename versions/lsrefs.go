@@ -22,6 +22,21 @@ var lsRefsTimeout = 60 * time.Second
 // generous and still finite.
 const lsRefsMaxBody = 64 << 20
 
+// lsRemoteTags is the default gitLsRemoteTags: protocol v2 (tags only), and
+// go-git's full advertisement when the server does not speak it. Whichever
+// path fails, a host that did not answer is a *TransientError.
+func lsRemoteTags(repoURL string) ([]string, error) {
+	tags, ok, err := lsRemoteTagsV2(repoURL)
+	if err != nil {
+		return nil, err
+	}
+	if ok {
+		return tags, nil
+	}
+	tags, err = gogitLsRemoteTags(repoURL)
+	return tags, transientListErr(repoURL, err)
+}
+
 // lsRemoteTagsV2 lists the tags of repoURL over Git protocol v2 (`ls-refs` with
 // `ref-prefix refs/tags/`): the server sends the tags and nothing else. The v0
 // advertisement go-git speaks is EVERY ref, and for a repository such as

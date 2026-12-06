@@ -199,3 +199,30 @@ func TestLsRemoteTagsV2DeadlineIsTransient(t *testing.T) {
 		t.Fatalf("ok=%v err=%v, want a TransientError", ok, err)
 	}
 }
+
+// v0 server (no "version 2"): lsRemoteTags falls back to go-git, and a go-git
+// deadline becomes a TransientError while an answer keeps its own error.
+func TestLsRemoteTagsFallbackClassifiesGoGitErrors(t *testing.T) {
+	old := gogitLsRemoteTags
+	t.Cleanup(func() { gogitLsRemoteTags = old })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "v0 only", http.StatusNotImplemented)
+	}))
+	defer srv.Close()
+	url := srv.URL + "/repo"
+
+	gogitLsRemoteTags = func(string) ([]string, error) { return []string{"t1"}, nil }
+	if tags, err := lsRemoteTags(url); err != nil || !reflect.DeepEqual(tags, []string{"t1"}) {
+		t.Fatalf("tags=%v err=%v, want the go-git listing", tags, err)
+	}
+	gogitLsRemoteTags = func(u string) ([]string, error) {
+		return nil, fmt.Errorf("versions: ls-remote %s: %w", u, context.DeadlineExceeded)
+	}
+	if _, err := lsRemoteTags(url); !IsTransient(err) {
+		t.Fatalf("err=%v, want a TransientError", err)
+	}
+	gogitLsRemoteTags = func(string) ([]string, error) { return nil, errors.New("repository not found") }
+	if _, err := lsRemoteTags(url); err == nil || IsTransient(err) {
+		t.Fatalf("err=%v, want an answer, not a TransientError", err)
+	}
+}
