@@ -543,6 +543,28 @@ func TestStageCheckRefusesAnUnparsableLine(t *testing.T) {
 	}
 }
 
+// The builder itself refuses a stray word, with its code (not only stagecheck).
+func TestBuilderRefusesAStrayWord(t *testing.T) {
+	var out, errb bytes.Buffer
+	if rc := runBuilder([]string{"--out", t.TempDir(), "stray"}, &out, &errb); rc != 2 {
+		t.Fatalf("rc = %d: %s", rc, errb.String())
+	}
+	wantLine(t, errb.String(), codeArgUnexpected, "file=stray")
+}
+
+// A malformed pass-1 digest is a usage error from stagecheck itself, before the
+// builder is asked anything.
+func TestStageCheckRefusesAMalformedPass1Digest(t *testing.T) {
+	called := false
+	oldB := stageBuild
+	t.Cleanup(func() { stageBuild = oldB })
+	stageBuild = func([]string, io.Writer, io.Writer) int { called = true; return 0 }
+	rc, e := stageCheck(t, "--out", "/o", "--pass1-ledger-sha256", "not-a-digest")
+	if rc != 2 || called || !strings.Contains(e, "stagecheck:") {
+		t.Errorf("rc = %d builder called = %v: %s", rc, called, e)
+	}
+}
+
 // A flag VALUE that spells a flag name is not that flag.
 func TestStageCheckFlagValueIsNotAFlag(t *testing.T) {
 	var got []string
