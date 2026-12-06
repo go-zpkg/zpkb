@@ -15,11 +15,16 @@ import (
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/buildscript"
 	"github.com/go-zpkg/zpkb/config"
+	"github.com/go-zpkg/zpkb/fetch"
 	"github.com/go-zpkg/zpkb/fixup"
 	"github.com/go-zpkg/zpkb/moustache"
 	"github.com/go-zpkg/zpkb/pantry"
 	"github.com/go-zpkg/zpkb/target"
 )
+
+// RefusalSourceVersionAbsent is the stable code (docs/refusal-codes.md) of a
+// build whose every source URL answered "not found" for the version it built.
+const RefusalSourceVersionAbsent = "SOURCE-VERSION-ABSENT"
 
 // Runner drives a full build. Its side-effecting steps are fields so the whole
 // orchestration is testable with stubs; NewRunner wires the real bk packages.
@@ -455,6 +460,14 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 			}
 		}
 		if fetchErr != nil {
+			// An exact pin (`=X`) is planned with no network, so a version that
+			// does not exist upstream is only discovered here, by the server
+			// answering "not found" to the URL the version builds. Say WHICH
+			// project and version, under a code a script can match.
+			if errors.Is(fetchErr, fetch.ErrNotFound) {
+				return res, fmt.Errorf("%s: %s@%s has no source upstream (%w); if the version was pinned with =%s, it does not exist",
+					RefusalSourceVersionAbsent, project, version, fetchErr, version)
+			}
 			return res, fmt.Errorf("fetch: %w", fetchErr)
 		}
 		if err := r.Touch(paths.Build); err != nil {

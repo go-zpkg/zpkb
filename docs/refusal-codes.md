@@ -26,3 +26,16 @@ declared them, and pass 2 stopped on `no libcxx.llvm.org for linux/x86-64`
 hours into the run.
 
 Fix: add the named project(s) to the recipe list, in order after `llvm.org`.
+
+## SOURCE-VERSION-ABSENT
+
+A build fails with this code, naming `project@version`, when every source URL
+of its recipe answered 404 or 410 for the version it was building.
+
+Why: an exact pin (`--versions "=X"`, or a lock) is planned with no network,
+because the lock's sha256 stands for the version's existence and pass 2 runs
+without a network. A pin of a version that does not exist upstream therefore
+passes the plan and is first refused here, at the fetch. Other fetch failures
+(5xx, transport, checksum) keep their own messages.
+
+Fix: correct the pin or the lock; the version named does not exist upstream.
