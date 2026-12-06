@@ -73,6 +73,8 @@ func TestStagePlanParserHoldsEveryBoundFromBothSides(t *testing.T) {
 		{"uppercase project", guardPlan(bad("A.org", "1.0")), "bad project"},
 		{"dotdot in a project", guardPlan(bad("a..b", "1.0")), "bad project"},
 		{"version that starts with a dash", guardPlan(bad("a.org", "-1")), "bad version"},
+		{"dotdot in a version", guardPlan(bad("a.org", "1..0")), "bad version"},
+		{"single dots in a version", guardPlan(bad("a.org", "1.0.1")), ""},
 		{"glibc that is not a number", with(func(e *stageEntry) { e.Glibc = "x" }), "bad glibc"},
 		{"os with a space", with(func(e *stageEntry) { e.OS = "li nux" }), "bad os"},
 		{"arch with a space", with(func(e *stageEntry) { e.Arch = "x 86" }), "bad arch"},
