@@ -315,7 +315,8 @@ func TestLsRemoteTagsListingDeadlineIsTransientWithoutFallback(t *testing.T) {
 func TestLsRemoteTagsV2CutBodyIsTransient(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "1000")
-		_, _ = w.Write([]byte("0008ab\n"))
+		_, _ = w.Write([]byte("0007ab\n"))
+		w.(http.Flusher).Flush() // the headers and 7 bytes are out, 993 are not
 		panic(http.ErrAbortHandler)
 	}))
 	defer srv.Close()
@@ -358,4 +359,26 @@ func TestLsRemoteTagsReturnsV2Tags(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(tags, []string{"x", "y"}) {
 		t.Fatalf("tags=%v err=%v", tags, err)
 	}
+}
+
+// A listing whose first 61 bytes are a COMPLETE one (tag a, flush) while the
+// body goes on: the bound must refuse it, not hand back what fits.
+func TestLsRemoteTagsV2RefusesAListingTruncatedByTheBound(t *testing.T) {
+	old := lsRefsMaxBody
+	lsRefsMaxBody = 60
+	t.Cleanup(func() { lsRefsMaxBody = old })
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var b bytes.Buffer
+		if r.Method == http.MethodGet {
+			_, _ = w.Write(v2Adv())
+			return
+		}
+		pktLine(&b, lsOID+" refs/tags/a\n")
+		b.WriteString("0000")
+		pktLine(&b, lsOID+" refs/tags/b\n")
+		b.WriteString("0000")
+		_, _ = w.Write(b.Bytes())
+	}))
+	defer srv.Close()
+	noFallbackWithErr(t, srv.URL+"/repo")
 }
