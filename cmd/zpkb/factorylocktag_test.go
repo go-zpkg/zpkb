@@ -126,6 +126,104 @@ func TestRegistryOnlyPassesTheLockTagsToThePlan(t *testing.T) {
 	}
 }
 
+// A wrong tag refuses the run BEFORE anything builds: exit 2, the code and the
+// project on stderr, and not one build, whatever order the pins come in.
+func TestRunRefusesAWrongLockTagBeforeBuilding(t *testing.T) {
+	h := newFactoryHarness(t)
+	for _, p := range []string{"a.org", "b.org"} {
+		writeClosureRecipe(t, h.pantry, p, "versions:\n  github: a/lib/tags\n  strip: /^tool-/\nbuild: make\n")
+	}
+	lock := writeTestLock(t,
+		artifact.LockPin{Project: "a.org", Version: "1.0", Spec: "sha256:a", Tag: "tool-1.0"},
+		artifact.LockPin{Project: "b.org", Version: "1.0", Spec: "sha256:b", Tag: "tool-9.9"})
+	for name, extra := range map[string][]string{
+		"online":  {"--lock", lock, "--no-closure"},
+		"offline": {"--offline", "--lock", lock, "--no-closure"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h.errb.Reset()
+			if code := h.run(t, extra...); code != 2 {
+				t.Fatalf("code = %d, want 2; stderr = %s", code, h.errb.String())
+			}
+			for _, want := range []string{"LOCK-TAG-MISMATCH", "b.org", "tool-9.9"} {
+				if !strings.Contains(h.errb.String(), want) {
+					t.Errorf("stderr lacks %q: %s", want, h.errb.String())
+				}
+			}
+			if len(h.built) != 0 {
+				t.Fatalf("built %v before refusing", h.built)
+			}
+		})
+	}
+}
+
+// A lock refusal that still surfaces from the plan (the pre-flight could not
+// judge it) exits 1 instead of being recorded in failures.txt and read as green.
+func TestRunFailsWhenThePlanRefusesALockPin(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		want int
+	}{
+		{"tag mismatch", build.TagMismatch("a.org", "1.0", "x"), 1},
+		{"pin without tag", build.PinWithoutTag("a.org", "1.0"), 1},
+		{"another plan failure", errors.New("resolve version: boom"), 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newFactoryHarness(t)
+			writeClosureRecipe(t, h.pantry, "a.org", "versions:\n  github: a/lib/tags\nbuild: make\n")
+			prev := factoryPlan
+			t.Cleanup(func() { factoryPlan = prev })
+			factoryPlan = func(*build.Runner, *pantry.Recipe, string, string, target.Target) (build.Plan, error) {
+				return build.Plan{}, tc.err
+			}
+			code := h.run(t, "--recipes", "a.org@=1.0", "--no-closure")
+			if code != tc.want {
+				t.Fatalf("code = %d, want %d; stderr = %s", code, tc.want, h.errb.String())
+			}
+			if tc.want == 1 && !strings.Contains(h.errb.String(), "lock pin was refused") {
+				t.Errorf("stderr: %s", h.errb.String())
+			}
+			if len(h.built) != 0 {
+				t.Fatalf("built %v", h.built)
+			}
+		})
+	}
+}
+
+func TestCheckLockTagsMatch(t *testing.T) {
+	rec := &pantry.Recipe{Versions: map[string]any{"github": "a/b", "strip": "/^tool-/"}}
+	load := func(string) (*pantry.Recipe, error) { return rec, nil }
+	tags := map[string]build.LockedTag{"a.org": {Version: "1.0", Tag: "tool-1.0"}}
+	if err := checkLockTagsMatch([]string{"a.org"}, map[string]string{"a.org": "=1.0"}, tags, load); err != nil {
+		t.Errorf("a matching tag was refused: %v", err)
+	}
+	tags["a.org"] = build.LockedTag{Version: "1.0", Tag: "tool-2.0"}
+	err := checkLockTagsMatch([]string{"a.org"}, map[string]string{"a.org": "=1.0"}, tags, load)
+	if err == nil || !strings.HasPrefix(err.Error(), "LOCK-TAG-MISMATCH: ") {
+		t.Errorf("a wrong tag: %v", err)
+	}
+	// Not judged here: a range, a project outside the run's pins, an unloadable recipe.
+	bad := func(string) (*pantry.Recipe, error) { return nil, errors.New("no recipe") }
+	for name, c := range map[string]struct {
+		pins map[string]string
+		load func(string) (*pantry.Recipe, error)
+	}{
+		"range":     {map[string]string{"a.org": "^1"}, load},
+		"no pin":    {map[string]string{}, load},
+		"no recipe": {map[string]string{"a.org": "=1.0"}, bad},
+	} {
+		if err := checkLockTagsMatch([]string{"a.org"}, c.pins, tags, c.load); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	invalid := &pantry.Recipe{Versions: map[string]any{"strip": "/(/"}}
+	err = checkLockTagsMatch([]string{"a.org"}, map[string]string{"a.org": "=1.0"}, tags, func(string) (*pantry.Recipe, error) { return invalid, nil })
+	if err == nil || !strings.HasPrefix(err.Error(), "LOCK-TAG-MISMATCH: ") {
+		t.Errorf("an invalid strip rule: %v", err)
+	}
+}
+
 // A lock the pins were read from but whose tags then cannot be read must stop
 // the run (exit 1): going on with no tags would turn every pin into a refusal
 // later, or worse, into a network listing.

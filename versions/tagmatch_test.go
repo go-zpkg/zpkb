@@ -18,6 +18,17 @@ func TestTagMatchesVersion(t *testing.T) {
 		{"list: second block matches", []any{
 			map[string]any{"github": "a/b", "strip": "/^x-/"},
 			map[string]any{"github": "a/b", "strip": "/^tool-/"}}, "tool-1.2.3", "1.2.3", true},
+		// The resolver applies every block's rules to every candidate, so a tag
+		// the plain block lists is stripped by the other block's rule too.
+		{"list: another block's strip applies", []any{
+			map[string]any{"github": "a/b"},
+			map[string]any{"github": "a/c", "strip": "/^tool-/"}}, "tool-1.2.3", "1.2.3", true},
+		{"list: strip of the block before", []any{
+			map[string]any{"github": "a/b", "strip": "/^tool-/"},
+			map[string]any{"github": "a/c"}}, "tool-1.2.3", "1.2.3", true},
+		{"list: a releases block is not derivable", []any{
+			map[string]any{"github": "a/b", "strip": "/^x-/"},
+			map[string]any{"github": "a/c/releases"}}, "rel-76", "76", true},
 		{"list: no block matches", []any{
 			map[string]any{"github": "a/b", "strip": "/^x-/"}}, "tool-1.2.3", "1.2.3", false},
 		{"list of literals", []any{"1.2.3", "1.2.4"}, "1.2.3", "1.2.3", true},

@@ -79,6 +79,7 @@ func newForker(f *factory) *forker {
 	p := *f
 	p.failures, p.failuresDetail, p.tests = bytes.Buffer{}, bytes.Buffer{}, bytes.Buffer{}
 	p.ok, p.skipped, p.failed = 0, 0, 0
+	p.lockRefused = false
 	p.testCounts, p.pushed = nil, nil
 	if f.stage != nil {
 		// Only the header (dist, platform, seed) is what a fork's entries are
@@ -127,6 +128,7 @@ func (f *factory) absorb(c *factory) {
 	f.ok += c.ok
 	f.skipped += c.skipped
 	f.failed += c.failed
+	f.lockRefused = f.lockRefused || c.lockRefused
 	f.failures.Write(c.failures.Bytes())
 	f.failuresDetail.Write(c.failuresDetail.Bytes())
 	f.tests.Write(c.tests.Bytes())
