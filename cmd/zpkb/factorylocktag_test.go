@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -122,6 +123,31 @@ func TestRegistryOnlyPassesTheLockTagsToThePlan(t *testing.T) {
 	}
 	if seen == nil || !seen.RequireLockTag || seen.LockTags["a.org"] != (build.LockedTag{Version: "1.0", Tag: "v1.0"}) {
 		t.Fatalf("the runner did not receive the lock's tags: %+v", seen)
+	}
+}
+
+// A lock the pins were read from but whose tags then cannot be read must stop
+// the run (exit 1): going on with no tags would turn every pin into a refusal
+// later, or worse, into a network listing.
+func TestFactoryStopsWhenTheLockTagsCannotBeRead(t *testing.T) {
+	h := newFactoryHarness(t)
+	writeClosureRecipe(t, h.pantry, "a.org", "versions:\n  github: a/lib/tags\nbuild: make\n")
+	lock := writeTestLock(t, artifact.LockPin{Project: "a.org", Version: "1.0", Spec: "sha256:a", Tag: "v1.0"})
+	prev := osReadFile
+	t.Cleanup(func() { osReadFile = prev })
+	reads := 0
+	osReadFile = func(p string) ([]byte, error) {
+		if p == lock {
+			reads++
+			if reads > 1 {
+				return nil, errors.New("lock vanished")
+			}
+		}
+		return prev(p)
+	}
+	code := h.run(t, "--lock", lock, "--no-closure")
+	if code != 1 || !strings.Contains(h.errb.String(), "lock vanished") {
+		t.Fatalf("code = %d (want 1); stderr = %s", code, h.errb.String())
 	}
 }
 
