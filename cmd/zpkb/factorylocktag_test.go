@@ -168,6 +168,27 @@ func TestLockRecordsTheUpstreamTag(t *testing.T) {
 	}
 }
 
+// A tag ReadLock would refuse is left out of the lock, so the lock stays
+// readable; the pin then only costs a listing at fetch time.
+func TestLockOmitsATagItsOwnReaderWouldRefuse(t *testing.T) {
+	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
+	prev := lockResolve
+	lockResolve = func(any, string) (string, string, error) {
+		return "1.2.4", "../" + strings.Repeat("t", 200), nil
+	}
+	t.Cleanup(func() { lockResolve = prev })
+	var out, errb bytes.Buffer
+	if code := runLock([]string{"--recipe-dir", p, "--platform", "linux/x86-64", "lib.org"}, &out, &errb); code != 0 {
+		t.Fatalf("code=%d err=%q", code, errb.String())
+	}
+	if strings.Contains(out.String(), "tag =") {
+		t.Errorf("an invalid tag was recorded:\n%s", out.String())
+	}
+	if _, err := artifact.ParseLock(out.Bytes(), "x"); err != nil {
+		t.Errorf("the lock is not readable: %v", err)
+	}
+}
+
 func TestCheckPinsHaveTags(t *testing.T) {
 	tags := map[string]build.LockedTag{"a.org": {Version: "1.0", Tag: "v1.0"}, "c.org": {Version: "1.0"}}
 	if err := checkPinsHaveTags(map[string]string{"a.org": "=1.0", "z.org": "^2"}, tags); err != nil {

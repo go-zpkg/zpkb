@@ -26,6 +26,10 @@ import (
 // an artifact client.
 //
 // Aliases rather than a rename, so this diff is the move and nothing else.
+// lockResolve is versions.Resolve, a variable so a test can hand resolveLock a
+// tag no recipe reachable offline produces (one longer than a lock may hold).
+var lockResolve = versions.Resolve
+
 type lockedPin = artifact.LockPin
 type lockDoc = artifact.Lock
 
@@ -78,7 +82,7 @@ func resolveLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Targ
 			unresolved = append(unresolved, fmt.Sprintf("%s (no recipe: %v)", proj, err))
 			continue
 		}
-		v, resolvedTag, err := versions.Resolve(r.Versions, rootPins[proj])
+		v, resolvedTag, err := lockResolve(r.Versions, rootPins[proj])
 		if err != nil || v == "" {
 			unresolved = append(unresolved, fmt.Sprintf("%s (%v)", proj, err))
 			continue

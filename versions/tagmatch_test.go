@@ -21,6 +21,7 @@ func TestTagMatchesVersion(t *testing.T) {
 		{"list: no block matches", []any{
 			map[string]any{"github": "a/b", "strip": "/^x-/"}}, "tool-1.2.3", "1.2.3", false},
 		{"list of literals", []any{"1.2.3", "1.2.4"}, "1.2.3", "1.2.3", true},
+		{"list of literals, tag is another version", []any{"1.2.3", "1.2.4"}, "1.2.3", "9.9", false},
 		{"unsupported spec", "x", "1.2.3", "1.2.3", false},
 	} {
 		got, err := TagMatchesVersion(c.spec, c.tag, c.version)
