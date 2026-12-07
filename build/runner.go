@@ -51,6 +51,15 @@ type Runner struct {
 	// also returns the raw upstream git tag the version was resolved from, for
 	// the {{version.tag}} moustache used in GitHub release download URLs.
 	ResolveVersion func(spec any, constraint string) (version, tag string, err error)
+	// LockTags holds, per project, the version and upstream tag a lock recorded.
+	// An exact pin ("=X") whose version is the lock's takes the lock's tag and
+	// does not call ResolveVersion: the tag was resolved once, when the lock was
+	// written, and listing the upstream again is what an offline run cannot do.
+	LockTags map[string]LockedTag
+	// RequireLockTag makes an exact pin that has no lock tag a refusal
+	// (RefusalPinWithoutTag) instead of a fall-back to ResolveVersion, which
+	// reaches the network. Set by a registry-only run.
+	RequireLockTag bool
 	// Fetch and FetchGit report WHAT they got, not merely that they got it: an
 	// archive's SHA-256, a clone's commit. See SourceRef.
 	Fetch    func(url, dest string, strip int) (sha256 string, err error)
@@ -242,9 +251,9 @@ type Plan struct {
 // none of the work that follows. It touches no directory.
 func (r *Runner) Plan(recipe *pantry.Recipe, project, constraint string, tgt target.Target) (Plan, error) {
 	var p Plan
-	version, tag, err := r.ResolveVersion(recipe.Versions, constraint)
+	version, tag, err := r.versionAndTag(recipe, project, constraint)
 	if err != nil {
-		return p, fmt.Errorf("resolve version: %w", err)
+		return p, err
 	}
 	p.Version = version
 	// {{version.tag}} = the raw upstream git tag the version resolved from.
