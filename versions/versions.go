@@ -64,7 +64,13 @@ var (
 	// CI at 60 req/h). go-git speaks the smart-HTTP ref advertisement in-process
 	// and works for any Git host (GitHub and GitLab alike). Short() strips the
 	// leading refs/tags/; peeled "^{}" entries are skipped.
-	gitLsRemoteTags = func(repoURL string) ([]string, error) {
+	//
+	// The listing itself is lsRemoteTags (lsrefs.go): protocol v2 first, then
+	// this go-git path, whose failures it classifies.
+	gitLsRemoteTags = lsRemoteTags
+
+	// gogitLsRemoteTags is the v0 path: go-git's full ref advertisement.
+	gogitLsRemoteTags = func(repoURL string) ([]string, error) {
 		rem := gogit.NewRemote(memory.NewStorage(), &gitconfig.RemoteConfig{Name: "origin", URLs: []string{repoURL}})
 		refs, err := rem.List(&gogit.ListOptions{})
 		if err != nil {
