@@ -67,6 +67,27 @@ The message names the first such project, in run order. A mirror run
 Fix: pin the project (`project@=X`, or a `--lock` pin, with its tag), add it to
 the lock with `zpkb lock`, or drop `--offline`.
 
+## OFFLINE-SOURCE-MISSING
+
+`zpkb factory --offline --source-dir DIR` never downloads. It exits 2, before
+any build, when a pinned source's digest (from the lock's `.sources` sidecar)
+has no `DIR/sha256/<hex>` file. The message names the project and the digest.
+
+Fix: run `zpkb sources --lock <lock> --out DIR` with network access, or drop
+`--offline`. Note for builders: `go-zpkg/packages` `builder/sovereign-build.sh`
+must keep `SOURCE_DIR` like `OFFLINE` and run `zpkb sources` on the host.
+
+## SOURCE-DIGEST-MISMATCH
+
+`zpkb sources` exits 1 on bytes whose `sha256` is not the digest the lock
+records, whether they came from the mirror or from upstream, and stores
+nothing. The factory refuses a store file that does not hash to its name the
+same way. The
+message names the project, the expected and the computed digest.
+
+Fix: check that the mirror and upstream still serve the pinned release, or
+re-pin the source and regenerate the lock.
+
 ## LOCK-TAG-MISMATCH
 
 `zpkb factory` refuses a pin whose lock tag does not derive to the pinned

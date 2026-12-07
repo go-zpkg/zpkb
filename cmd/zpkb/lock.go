@@ -11,6 +11,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/recipefile"
+	"github.com/go-zpkg/zpkb/sourcelock"
 	"github.com/go-zpkg/zpkb/target"
 )
 
@@ -59,7 +60,12 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("o", "", "write here instead of stdout")
 	check := fs.String("check", "", "re-resolve an existing lock and report what moved, instead of writing one")
 	runnable := fs.Bool("runnable", false, "pin the newest version PUBLISHED for -platform, so `zpkx --lock` can run the file, instead of the newest the recipes can build")
+	withSources := fs.Bool("sources", false, "also write <-o>.sources: the sha256 of every source archive each pin fetches, so `zpkb sources` can fill a store an offline run reads")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *withSources && (*out == "" || *check != "") {
+		fmt.Fprintln(stderr, "lock: -sources writes a file beside the lock, so it needs -o and cannot be combined with --check")
 		return 2
 	}
 	// --check takes its roots, its platform and the revisions it expects FROM
@@ -165,6 +171,18 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 		if err := osWriteFile(*out, []byte(b.String()), 0o644); err != nil {
 			fmt.Fprintln(stderr, "lock:", err)
 			return 1
+		}
+		if *withSources {
+			sl, err := lockSources(lset, *overlayDir, *pantryDir, osn, arch, pins)
+			if err != nil {
+				fmt.Fprintln(stderr, "lock:", err)
+				return 1
+			}
+			if err := osWriteFile(sourcelock.Path(*out), sl.Render(), 0o644); err != nil {
+				fmt.Fprintln(stderr, "lock:", err)
+				return 1
+			}
+			fmt.Fprintf(stderr, "lock: %d source digest(s) → %s\n", len(sl.Sources), sourcelock.Path(*out))
 		}
 		fmt.Fprintf(stderr, "lock: %d project(s) pinned → %s\n", len(pins), *out)
 	} else {

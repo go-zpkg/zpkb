@@ -124,16 +124,28 @@ func Fetch(url, destDir string, stripComponents int) (string, error) {
 // download to a temp file, digest it, ask Pin, tell Mirror. Fetch and FetchFile
 // share it so a single file is held to exactly the controls an archive is.
 func fetchToTemp(url string) (path, digest string, err error) {
-	// Download to a temp file FIRST, resumably: a truncated stream cannot be
-	// recovered once the extractor has begun consuming it.
-	path, err = download(url)
-	if err != nil {
-		return "", "", err
+	// A source store the run was given is read BEFORE the network, and with
+	// Offline set it is the only place bytes may come from.
+	handled := false
+	if Local != nil {
+		path, digest, handled, err = Local.localToTemp(url)
+		if err != nil {
+			return "", "", err
+		}
 	}
-	digest, err = sha256File(path)
-	if err != nil {
-		osRemove(path)
-		return "", "", fmt.Errorf("fetch: digest %s: %w", url, err)
+	if !handled {
+		// Download to a temp file FIRST, resumably: a truncated stream cannot be
+		// recovered once the extractor has begun consuming it.
+		path, digest, err = Download(url)
+		if err != nil {
+			return "", "", err
+		}
+		if Local != nil {
+			if err := Local.checkDownloaded(url, digest); err != nil {
+				osRemove(path)
+				return "", "", err
+			}
+		}
 	}
 	// Asked before the mirror is told, so a mismatch refuses the bytes rather
 	// than recording them as the new truth.

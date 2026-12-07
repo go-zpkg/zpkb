@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("zpkb-sources 1\nsource p a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1 https://u\nsource q b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2 https://u\n")
