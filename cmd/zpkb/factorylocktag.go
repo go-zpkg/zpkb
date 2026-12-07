@@ -47,7 +47,7 @@ func checkLockTagsMatch(list []string, pins map[string]string, tags map[string]b
 			continue
 		}
 		rec, err := load(p)
-		if err != nil || rec == nil {
+		if err != nil {
 			continue
 		}
 		match, err := versions.TagMatchesVersion(rec.Versions, lt.Tag, ver)

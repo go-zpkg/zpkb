@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -188,6 +189,22 @@ func TestRunFailsWhenThePlanRefusesALockPin(t *testing.T) {
 				t.Fatalf("built %v", h.built)
 			}
 		})
+	}
+}
+
+func TestIsLockRefusal(t *testing.T) {
+	for name, tc := range map[string]struct {
+		err  error
+		want bool
+	}{
+		"nil":             {nil, false},
+		"mismatch":        {build.TagMismatch("a.org", "1.0", "x"), true},
+		"wrapped":         {fmt.Errorf("plan: %w", build.PinWithoutTag("a.org", "1.0")), true},
+		"another failure": {errors.New("resolve version: boom"), false},
+	} {
+		if got := isLockRefusal(tc.err); got != tc.want {
+			t.Errorf("%s: isLockRefusal = %v, want %v", name, got, tc.want)
+		}
 	}
 }
 
