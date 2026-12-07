@@ -236,7 +236,7 @@ func TestCheckLockTagsMatch(t *testing.T) {
 	}
 	invalid := &pantry.Recipe{Versions: map[string]any{"strip": "/(/"}}
 	err = checkLockTagsMatch([]string{"a.org"}, map[string]string{"a.org": "=1.0"}, tags, func(string) (*pantry.Recipe, error) { return invalid, nil })
-	if err == nil || !strings.HasPrefix(err.Error(), "LOCK-TAG-MISMATCH: ") {
+	if err == nil || !strings.HasPrefix(err.Error(), "LOCK-TAG-MISMATCH: ") || !strings.Contains(err.Error(), "reading the recipe's strip rules") {
 		t.Errorf("an invalid strip rule: %v", err)
 	}
 }
