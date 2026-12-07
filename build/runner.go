@@ -414,7 +414,7 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 		// mirrors after. Try each in order; a transient failure on one mirror
 		// (e.g. a 502 from the primary) then falls through to the next rather than
 		// killing an otherwise-buildable recipe. Only fail if every candidate does.
-		var fetchErr error
+		var fetchErr, otherErr error
 		for i, src := range srcs {
 			var got string
 			if src.git {
@@ -455,9 +455,19 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 				}
 				break
 			}
+			if !errors.Is(fetchErr, fetch.ErrNotFound) && otherErr == nil {
+				otherErr = fetchErr
+			}
 			if i < len(srcs)-1 {
 				logf("fetch %s failed (%v); trying next mirror", src.url, fetchErr)
 			}
+		}
+		// The loop keeps only the LAST error. SOURCE-VERSION-ABSENT means EVERY
+		// source answered "not found"; one source that failed any other way
+		// (5xx, network, 403) proves nothing about the version, so that error
+		// is the one reported, not the mirror's 404.
+		if fetchErr != nil && otherErr != nil {
+			fetchErr = otherErr
 		}
 		// An exact pin (`=X`) is planned with no network, so a version that
 		// does not exist upstream is only discovered here, by the server
