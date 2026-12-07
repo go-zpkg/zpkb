@@ -459,15 +459,16 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 				logf("fetch %s failed (%v); trying next mirror", src.url, fetchErr)
 			}
 		}
+		// An exact pin (`=X`) is planned with no network, so a version that
+		// does not exist upstream is only discovered here, by the server
+		// answering "not found" to the URL the version builds. Say WHICH
+		// project and version, under a code a script can match. (errors.Is of
+		// a nil error is false, so this guard needs no nil check of its own.)
+		if errors.Is(fetchErr, fetch.ErrNotFound) {
+			return res, fmt.Errorf("%s: %s@%s has no source upstream (%w); if the version was pinned with =%s, it does not exist",
+				RefusalSourceVersionAbsent, project, version, fetchErr, version)
+		}
 		if fetchErr != nil {
-			// An exact pin (`=X`) is planned with no network, so a version that
-			// does not exist upstream is only discovered here, by the server
-			// answering "not found" to the URL the version builds. Say WHICH
-			// project and version, under a code a script can match.
-			if errors.Is(fetchErr, fetch.ErrNotFound) {
-				return res, fmt.Errorf("%s: %s@%s has no source upstream (%w); if the version was pinned with =%s, it does not exist",
-					RefusalSourceVersionAbsent, project, version, fetchErr, version)
-			}
 			return res, fmt.Errorf("fetch: %w", fetchErr)
 		}
 		if err := r.Touch(paths.Build); err != nil {
