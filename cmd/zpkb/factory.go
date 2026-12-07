@@ -809,6 +809,26 @@ func (f *factory) versionsFor(rec *pantry.Recipe, proj string, requested bool, m
 		}
 		return []string{v}, nil
 	}
+	// An EXACT pin (`project@=X`, which is also what a lock expands to) names
+	// the version: there is nothing to choose, so nothing to list. Listing
+	// first and filtering after made a run that can reach only the registry
+	// fail on a pin it already held (seed pass 2z7: 44x "lookup ...
+	// connection refused", nothing built).
+	if v, ok := exactPin(f.constraintFor(proj)); ok {
+		// --pin-to-dependents still holds a pin that is not per-project
+		// (a global --versions "=X"): the refusal stays the one the listing
+		// path gives, below.
+		if f.pinToDependents {
+			if _, pinned := f.wantPer[proj]; !pinned {
+				if cs := f.demands[proj]; len(cs) > 0 && len(satisfyingAll([]string{v}, cs)) == 0 {
+					return nil, fmt.Errorf("no version satisfies every dependent: %s (%d candidate(s))",
+						strings.Join(cs, " and "), 1)
+				}
+			}
+		}
+		fmt.Fprintf(f.stdout, "versions %s: 1 to consider, pinned =%s (%s)\n", proj, v, f.platform)
+		return []string{v}, nil
+	}
 	vts, err := factoryList(rec.Versions)
 	if err != nil {
 		return nil, err
@@ -1240,6 +1260,26 @@ func (f *factory) matching(proj string, vers []string) []string {
 			proj, source, len(out), strings.Join(out, " "), "="+want)
 	}
 	return out
+}
+
+// exactPin returns X from a constraint of the exact form `=X`, where X is a
+// plain version (no range operator, space, comma or wildcard). Anything else
+// is a range and must be listed.
+func exactPin(c string) (string, bool) {
+	c = strings.TrimSpace(c)
+	v, found := strings.CutPrefix(c, "=")
+	if !found || v == "" {
+		return "", false
+	}
+	for i, b := range []byte(v) {
+		digit := b >= '0' && b <= '9'
+		ok := digit || b >= 'a' && b <= 'z' || b >= 'A' && b <= 'Z' ||
+			b == '.' || b == '_' || b == '+' || b == '-'
+		if !ok || i == 0 && !digit {
+			return "", false
+		}
+	}
+	return v, true
 }
 
 // isBareVersion reports whether s is a version with no operator — the form
@@ -1802,6 +1842,14 @@ func lessVersionDesc(a, b string) bool { return artifact.ParseVer(b).Satisfies("
 // is left out — `perl.org` is asked for `~5.42` and `~5.44`, which no single
 // perl can be, and those are two builds rather than a choice this can make.
 func (f *factory) newestSatisfying(rec *pantry.Recipe, proj string, cs []string) (string, error) {
+	// A dependent that pins the dependency exactly leaves one candidate, so no
+	// listing is needed -- provided that version meets every other demand too.
+	// If it does not, fall through: the listing path reports it by name.
+	for _, c := range cs {
+		if v, ok := exactPin(c); ok && len(satisfyingAll([]string{v}, cs)) == 1 {
+			return v, nil
+		}
+	}
 	vts, err := factoryList(rec.Versions)
 	if err != nil {
 		return "", err

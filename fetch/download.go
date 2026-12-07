@@ -16,6 +16,11 @@ import (
 // handful of attempts costs nothing and can save the whole build.
 const downloadAttempts = 5
 
+// ErrNotFound is wrapped by a download that the server answered 404 or 410:
+// the URL names nothing. A caller that built the URL from a version can say
+// that the version does not exist, which a bare status line does not.
+var ErrNotFound = errors.New("fetch: not found")
+
 // download streams url into a temporary file and returns its path. A body that
 // stops early is RESUMED with a Range request rather than restarted, and the
 // result is checked against the length the server announced.
@@ -83,6 +88,9 @@ func download(url string) (string, error) {
 			resp.Body.Close()
 			f.Close()
 			osRemove(path)
+			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone {
+				return "", fmt.Errorf("fetch: GET %s: %s: %w", url, resp.Status, ErrNotFound)
+			}
 			return "", fmt.Errorf("fetch: GET %s: %s", url, resp.Status)
 		}
 		if resp.ContentLength > 0 {

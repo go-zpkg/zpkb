@@ -15,11 +15,16 @@ import (
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/buildscript"
 	"github.com/go-zpkg/zpkb/config"
+	"github.com/go-zpkg/zpkb/fetch"
 	"github.com/go-zpkg/zpkb/fixup"
 	"github.com/go-zpkg/zpkb/moustache"
 	"github.com/go-zpkg/zpkb/pantry"
 	"github.com/go-zpkg/zpkb/target"
 )
+
+// RefusalSourceVersionAbsent is the stable code (docs/refusal-codes.md) of a
+// build whose every source URL answered "not found" for the version it built.
+const RefusalSourceVersionAbsent = "SOURCE-VERSION-ABSENT"
 
 // Runner drives a full build. Its side-effecting steps are fields so the whole
 // orchestration is testable with stubs; NewRunner wires the real bk packages.
@@ -409,7 +414,7 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 		// mirrors after. Try each in order; a transient failure on one mirror
 		// (e.g. a 502 from the primary) then falls through to the next rather than
 		// killing an otherwise-buildable recipe. Only fail if every candidate does.
-		var fetchErr error
+		var fetchErr, otherErr error
 		for i, src := range srcs {
 			var got string
 			if src.git {
@@ -450,9 +455,28 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 				}
 				break
 			}
+			if !errors.Is(fetchErr, fetch.ErrNotFound) && otherErr == nil {
+				otherErr = fetchErr
+			}
 			if i < len(srcs)-1 {
 				logf("fetch %s failed (%v); trying next mirror", src.url, fetchErr)
 			}
+		}
+		// The loop keeps only the LAST error. SOURCE-VERSION-ABSENT means EVERY
+		// source answered "not found"; one source that failed any other way
+		// (5xx, network, 403) proves nothing about the version, so that error
+		// is the one reported, not the mirror's 404.
+		if fetchErr != nil && otherErr != nil {
+			fetchErr = otherErr
+		}
+		// An exact pin (`=X`) is planned with no network, so a version that
+		// does not exist upstream is only discovered here, by the server
+		// answering "not found" to the URL the version builds. Say WHICH
+		// project and version, under a code a script can match. (errors.Is of
+		// a nil error is false, so this guard needs no nil check of its own.)
+		if errors.Is(fetchErr, fetch.ErrNotFound) {
+			return res, fmt.Errorf("%s: %s@%s has no source upstream (%w); if the version was pinned with =%s, it does not exist",
+				RefusalSourceVersionAbsent, project, version, fetchErr, version)
 		}
 		if fetchErr != nil {
 			return res, fmt.Errorf("fetch: %w", fetchErr)
