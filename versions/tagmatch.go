@@ -36,13 +36,14 @@ func TagMatchesVersion(spec any, tag, version string) (bool, error) {
 			}
 			strips = append(strips, s...)
 		}
-		for _, e := range v {
-			if _, ok := e.(map[string]any); ok {
-				return tagToVersion(strips, tag) == version, nil
-			}
+		if len(v) == 0 {
+			return false, nil
 		}
-		// A list of literals only.
-		return len(v) > 0 && tagToVersion(nil, tag) == version, nil
+		// With no block there are no strips, and the literals are compared as is.
+		if ok := tagToVersion(strips, tag) == version; ok {
+			return true, nil
+		}
+		return false, nil
 	}
 	return false, nil
 }

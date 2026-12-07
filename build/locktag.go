@@ -35,10 +35,11 @@ func PinWithoutTag(project, ver string) error {
 // the pinned version. Built here so the factory's pre-flight check and Plan say
 // the same thing.
 func TagMismatch(project, ver, tag string) error {
-	return fmt.Errorf("%s: the lock pins %s %s with tag %q, which the recipe's versions: rules do not derive to that version. "+
-		"Regenerate the lock, or fix the tag. See docs/refusal-codes.md",
-		RefusalLockTagMismatch, project, ver, tag)
+	return fmt.Errorf(tagMismatchFormat, RefusalLockTagMismatch, project, ver, tag)
 }
+
+const tagMismatchFormat = "%s: the lock pins %s %s with tag %q, which the recipe's versions: rules do not derive to that version. " +
+	"Regenerate the lock, or fix the tag. See docs/refusal-codes.md"
 
 // versionAndTag is Plan's first step. An exact pin ("=X") that the lock holds
 // with a tag takes that tag, after checking it still derives to X under the
@@ -53,7 +54,7 @@ func (r *Runner) versionAndTag(recipe *pantry.Recipe, project, constraint string
 				return "", "", fmt.Errorf("%s: %s: reading the recipe's strip rules: %w", RefusalLockTagMismatch, project, err)
 			}
 			if !match {
-				return "", "", TagMismatch(project, ver, lt.Tag)
+				return "", "", fmt.Errorf(tagMismatchFormat, RefusalLockTagMismatch, project, ver, lt.Tag)
 			}
 			return ver, lt.Tag, nil
 		}
