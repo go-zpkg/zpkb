@@ -64,6 +64,13 @@ type factoryHarness struct {
 	mu        sync.Mutex // the stubs below run on concurrent package tasks
 }
 
+// noIndexCheck is an index check that finds every index whole.
+type noIndexCheck struct{}
+
+func (noIndexCheck) EnsureIndexed(string, string, ocispec.Descriptor) (bool, error) {
+	return false, nil
+}
+
 // newFactoryHarness wires safe defaults: nothing is published yet, every build
 // and publish succeeds, requested projects have two versions, deps resolve to
 // 9.9.
@@ -77,12 +84,17 @@ func newFactoryHarness(t *testing.T) *factoryHarness {
 		artifacts: filepath.Join(t.TempDir(), "dist"),
 	}
 	ov, li, re, pu, bu, hp, bf, lp := factoryOverrides, factoryList, factoryResolve, factoryPublish, factoryBuild, factoryHasPlatform, buildFactory, lookPath
-	pl := factoryPlan
+	pl, oc := factoryPlan, newOCIClient
 	t.Cleanup(func() {
 		factoryOverrides, factoryList, factoryResolve, factoryPublish = ov, li, re, pu
 		factoryBuild, factoryHasPlatform, buildFactory, lookPath = bu, hp, bf, lp
-		factoryPlan = pl
+		factoryPlan, newOCIClient = pl, oc
 	})
+	// The end-of-run index check reads the registry for every artifact the
+	// stubbed publish "pushed". Left real, a test stalled for 10 minutes on a
+	// TLS read to ghcr.io (CI and a laptop, 2026-12-07): a unit test never
+	// talks to a registry.
+	newOCIClient = func(string) (indexEnsurer, error) { return noIndexCheck{}, nil }
 	for _, k := range []string{"ZPKB_TARGET", "PLATFORM", "RECIPE_DIR", "RECIPES", "DIST", "MAX_VERSIONS", "FORCE", "SIGNING_KEY", "SOURCE_DATE_EPOCH"} {
 		t.Setenv(k, "")
 	}
