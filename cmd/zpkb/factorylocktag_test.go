@@ -234,6 +234,22 @@ func TestCheckLockTagsMatch(t *testing.T) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
+	// A legacy lock pin with no tag, and a lock pin for another version than the
+	// planned one, are skipped, not judged: the recipe below would refuse them
+	// as a mismatch, and loading it would prove the guard was bypassed.
+	mustNotLoad := func(string) (*pantry.Recipe, error) {
+		t.Error("the recipe was loaded for a pin that is not judged here")
+		return nil, errors.New("must not load")
+	}
+	for name, lt := range map[string]build.LockedTag{
+		"legacy pin without a tag": {Version: "1.0"},
+		"another version":          {Version: "2.0", Tag: "tool-9.9"},
+	} {
+		skipped := map[string]build.LockedTag{"a.org": lt}
+		if err := checkLockTagsMatch([]string{"a.org"}, map[string]string{"a.org": "=1.0"}, skipped, mustNotLoad); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
 	invalid := &pantry.Recipe{Versions: map[string]any{"strip": "/(/"}}
 	err = checkLockTagsMatch([]string{"a.org"}, map[string]string{"a.org": "=1.0"}, tags, func(string) (*pantry.Recipe, error) { return invalid, nil })
 	if err == nil || !strings.HasPrefix(err.Error(), "LOCK-TAG-MISMATCH: ") || !strings.Contains(err.Error(), "reading the recipe's strip rules") {

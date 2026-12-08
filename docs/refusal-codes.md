@@ -87,4 +87,15 @@ fetched for whatever version the lock names. A recipe that lists GitHub release
 display names (`github: owner/repo/releases`) has no tag derivable from the
 version offline and is not checked.
 
+The up-front check refuses two further cases with the same code and exit 2:
+
+- a project that this platform would skip is still judged, because a wrong tag
+  is a wrong lock whichever platform builds it; and
+- a recipe whose `strip:` rule does not compile as a pattern, the message
+  saying "reading the recipe's strip rules".
+
+A lock pin with no tag (an older lock) or recorded for another version than the
+run's exact pin is not judged here: the first is `PASS2-PIN-WITHOUT-TAG`'s
+business on a registry-only run, the second is left to the plan.
+
 Fix: regenerate the lock, or correct the tag.
