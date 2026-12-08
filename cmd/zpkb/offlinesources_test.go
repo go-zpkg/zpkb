@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -166,6 +167,21 @@ func TestLockSources(t *testing.T) {
 	}
 }
 
+// A loader that returns a usable recipe WITH an error is still a refusal: the
+// error alone decides, not the absence of a recipe.
+func TestLockSourcesRefusesALoaderError(t *testing.T) {
+	prev := recipeLoader
+	t.Cleanup(func() { recipeLoader = prev })
+	recipeLoader = func(*logical.Set, string, string, string) (*pantry.Recipe, string, error) {
+		return &pantry.Recipe{Distributable: "https://x/a.tgz"}, "", errors.New("the pantry is unreadable")
+	}
+	stubDownload(t, map[string][]byte{"https://x/a.tgz": []byte("a")})
+	_, err := lockSources(nil, "", "", "linux", "amd64", []lockedPin{pin("a.org")})
+	if err == nil || !strings.Contains(err.Error(), "the pantry is unreadable") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestSourcesIsADispatchedSubcommand(t *testing.T) {
 	code, _, errs := run2(t, "sources")
 	if code != 2 || !strings.Contains(errs, "usage: zpkb sources") {
@@ -288,6 +304,9 @@ func TestSourcesFillUsage(t *testing.T) {
 		if code := runSourcesFill(args, &so, &se); code != 2 {
 			t.Errorf("%s: code %d, want 2: %s", name, code, se.String())
 		}
+		if name == "an unknown" && (!strings.Contains(se.String(), "not defined") || strings.Contains(se.String(), "usage: zpkb sources")) {
+			t.Errorf("an unknown flag must stop at the parser: %q", se.String())
+		}
 	}
 }
 
@@ -367,6 +386,9 @@ func TestSourcesFill(t *testing.T) {
 		if code != 1 || !strings.Contains(errs, "SOURCE-DIGEST-MISMATCH") || stored(dir) {
 			t.Fatalf("code %d err %q", code, errs)
 		}
+		if !strings.Contains(errs, "the source lock recorded") {
+			t.Errorf("the refusal does not say the lock disagrees with the upstream: %q", errs)
+		}
 	})
 	t.Run("an upstream that is down", func(t *testing.T) {
 		stubDownload(t, nil)
@@ -406,8 +428,10 @@ func TestStoreSourceErrors(t *testing.T) {
 	t.Run("the sha256 directory cannot be made", func(t *testing.T) {
 		dir := t.TempDir()
 		os.WriteFile(filepath.Join(dir, "sha256"), nil, 0o644)
-		if err := storeSource(dir, sha, bytes.NewReader(data)); err == nil {
-			t.Error("accepted")
+		err := storeSource(dir, sha, bytes.NewReader(data))
+		var pe *fs.PathError
+		if !errors.As(err, &pe) || pe.Op != "mkdir" {
+			t.Errorf("err = %v, want the mkdir failure", err)
 		}
 	})
 	t.Run("a temp file cannot be made", func(t *testing.T) {
@@ -418,8 +442,10 @@ func TestStoreSourceErrors(t *testing.T) {
 		sub := filepath.Join(dir, "sha256")
 		os.MkdirAll(sub, 0o500)
 		t.Cleanup(func() { os.Chmod(sub, 0o755) })
-		if err := storeSource(dir, sha, bytes.NewReader(data)); err == nil {
-			t.Error("accepted")
+		err := storeSource(dir, sha, bytes.NewReader(data))
+		var pe *fs.PathError
+		if !errors.As(err, &pe) || pe.Op != "open" || !errors.Is(err, fs.ErrPermission) {
+			t.Errorf("err = %v, want the permission failure of the open", err)
 		}
 	})
 	t.Run("the source cannot be read", func(t *testing.T) {
@@ -439,8 +465,8 @@ func TestStoreSourceErrors(t *testing.T) {
 		}
 	})
 	t.Run("a downloaded file that is missing", func(t *testing.T) {
-		if err := storeFromFile(t.TempDir(), sha, filepath.Join(t.TempDir(), "absent")); err == nil {
-			t.Error("accepted")
+		if err := storeFromFile(t.TempDir(), sha, filepath.Join(t.TempDir(), "absent")); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("err = %v, want the open failure", err)
 		}
 	})
 }

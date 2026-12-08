@@ -24,23 +24,25 @@ func storeSource(dir, want string, r io.Reader) error {
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(sub, ".part-*")
-	if err != nil {
-		return err
-	}
+	// The temp name is built here, not by os.CreateTemp, so it exists even when
+	// the file could not be created: nothing below dereferences a nil file.
+	name := filepath.Join(sub, fmt.Sprintf(".part-%s-%d", want, os.Getpid()))
+	tmp, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
 	h := sha256.New()
-	_, err = io.Copy(tmp, io.TeeReader(r, h))
-	err = errors.Join(err, tmp.Close())
+	if err == nil {
+		_, err = io.Copy(tmp, io.TeeReader(r, h))
+		err = errors.Join(err, tmp.Close())
+	}
 	if err == nil {
 		if got := hex.EncodeToString(h.Sum(nil)); got != want {
 			err = fmt.Errorf("%w: expected %s, the bytes hash to %s", fetch.ErrSourceDigestMismatch, want, got)
 		}
 	}
 	if err == nil {
-		err = os.Rename(tmp.Name(), fetch.SourcePath(dir, want))
+		err = os.Rename(name, fetch.SourcePath(dir, want))
 	}
 	if err != nil {
-		os.Remove(tmp.Name())
+		os.Remove(name)
 	}
 	return err
 }
