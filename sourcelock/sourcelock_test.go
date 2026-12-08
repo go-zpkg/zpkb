@@ -2,6 +2,8 @@ package sourcelock
 
 import (
 	"bytes"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,6 +96,46 @@ func TestParseRefusals(t *testing.T) {
 		if _, err := Parse([]byte(in)); err == nil {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// The refusals above only say "an error"; these say WHICH one, so a guard
+// whose absence is covered by a neighbour's error is still held.
+func TestParseRefusalsNameTheirCause(t *testing.T) {
+	cases := map[string]struct{ in, want string }{
+		"bytes":       {"zpkb-sources 1\n" + strings.Repeat("#"+strings.Repeat("c", 62)+"\n", MaxBytes/64+1), "bytes"},
+		"long header": {strings.Repeat("h", 200) + "\n", "hhhhhhhh..."},
+	}
+	for name, c := range cases {
+		_, err := Parse([]byte(c.in))
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v, want a mention of %q", name, err, c.want)
+		}
+	}
+	_, err := Parse([]byte(strings.Repeat("h", 200) + "\n"))
+	if err == nil || strings.Contains(err.Error(), strings.Repeat("h", 81)) {
+		t.Errorf("a long line was echoed whole: %v", err)
+	}
+	if got := trunc(strings.Repeat("h", 80)); got != strings.Repeat("h", 80) {
+		t.Errorf("an 80-byte line was cut: %q", got)
+	}
+}
+
+func TestRenderSortsByProjectFirst(t *testing.T) {
+	l := Lock{Sources: []Source{{"b", sha2, "https://a/1"}, {"a", sha1, "https://b/1"}}}
+	want := "zpkb-sources 1\nsource a " + sha1 + " https://b/1\nsource b " + sha2 + " https://a/1\n"
+	if got := string(l.Render()); got != want {
+		t.Fatalf("render:\n%s\nwant:\n%s", got, want)
+	}
+}
+
+func TestReadErrorsAreTheOSOnes(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Read(filepath.Join(dir, "absent")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a missing file: %v", err)
+	}
+	if _, err := Read(dir); err == nil || !strings.Contains(err.Error(), "directory") {
+		t.Errorf("a directory: %v", err)
 	}
 }
 

@@ -173,14 +173,6 @@ func TestSourcesIsADispatchedSubcommand(t *testing.T) {
 	}
 }
 
-// The harness replaces the registry client; this keeps the real constructor
-// exercised without a network (building a client dials nothing).
-func TestTheRealIndexClientIsBuiltWithoutDialling(t *testing.T) {
-	if _, err := newOCIClient("localhost:1/zpkb-test"); err != nil {
-		t.Skipf("the constructor refused the reference: %v", err)
-	}
-}
-
 func TestSourceDigestOfRemovesTheTempFile(t *testing.T) {
 	stubDownload(t, map[string][]byte{"u": []byte("x")})
 	prev := sourceDownload

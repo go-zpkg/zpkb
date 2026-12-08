@@ -172,7 +172,16 @@ func TestLocalSourceRefusals(t *testing.T) {
 	t.Run("no temp file", func(t *testing.T) {
 		dir, sha := storeWith(t, data)
 		withLocal(t, &LocalSources{Dir: dir, Expect: map[string]string{url: sha}, Offline: true})
-		osCreateTemp = func(string, string) (*os.File, error) { return nil, errors.New("no temp") }
+		// A usable-looking (closed) file beside the error, so code that ignored
+		// the error fails by assertion below rather than by a nil dereference.
+		osCreateTemp = func(d, p string) (*os.File, error) {
+			f, err := os.CreateTemp(t.TempDir(), p)
+			if err != nil {
+				return nil, err
+			}
+			f.Close()
+			return f, errors.New("no temp")
+		}
 		_, err := Fetch(url, t.TempDir(), 1)
 		if err == nil || !strings.Contains(err.Error(), "temp file") {
 			t.Fatalf("got %v", err)
