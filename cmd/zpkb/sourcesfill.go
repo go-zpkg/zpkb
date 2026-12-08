@@ -28,11 +28,12 @@ func storeSource(dir, want string, r io.Reader) error {
 	// the file could not be created: nothing below dereferences a nil file.
 	name := filepath.Join(sub, fmt.Sprintf(".part-%s-%d", want, os.Getpid()))
 	tmp, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
-	h := sha256.New()
-	if err == nil {
-		_, err = io.Copy(tmp, io.TeeReader(r, h))
-		err = errors.Join(err, tmp.Close())
+	if err != nil {
+		return err
 	}
+	h := sha256.New()
+	_, err = io.Copy(tmp, io.TeeReader(r, h))
+	err = errors.Join(err, tmp.Close())
 	if err == nil {
 		if got := hex.EncodeToString(h.Sum(nil)); got != want {
 			err = fmt.Errorf("%w: expected %s, the bytes hash to %s", fetch.ErrSourceDigestMismatch, want, got)
