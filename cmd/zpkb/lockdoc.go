@@ -26,12 +26,14 @@ import (
 // an artifact client.
 //
 // Aliases rather than a rename, so this diff is the move and nothing else.
+type lockedPin = artifact.LockPin
+
+// lockDoc is artifact.Lock under the name this file has always used.
+type lockDoc = artifact.Lock
+
 // lockResolve is versions.Resolve, a variable so a test can hand resolveLock a
 // tag no recipe reachable offline produces (one longer than a lock may hold).
 var lockResolve = versions.Resolve
-
-type lockedPin = artifact.LockPin
-type lockDoc = artifact.Lock
 
 // lockfileVersion is artifact's, so a bump cannot be made in one repository
 // and missed in the other.

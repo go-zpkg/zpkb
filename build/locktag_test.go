@@ -59,6 +59,10 @@ func TestALockTagThatDoesNotDeriveToTheVersionIsRefused(t *testing.T) {
 	if !strings.Contains(err.Error(), "acme.org/tool") || !strings.Contains(err.Error(), "tool-9.9.9") {
 		t.Errorf("the refusal does not name the project and the tag: %v", err)
 	}
+	// The factory's pre-flight says it with TagMismatch: same text as Plan's.
+	if want := TagMismatch("acme.org/tool", "1.2.3", "tool-9.9.9"); err.Error() != want.Error() {
+		t.Errorf("Plan says %q, TagMismatch says %q", err, want)
+	}
 }
 
 // A strip rule that cannot be compiled leaves the tag unverifiable: refused with

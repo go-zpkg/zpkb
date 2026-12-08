@@ -72,13 +72,30 @@ the lock with `zpkb lock`, or drop `--offline`.
 `zpkb factory` refuses a pin whose lock tag does not derive to the pinned
 version under the recipe's own `versions:` rules: the tag with each `strip:`
 pattern removed, a dashed CalVer rewritten to dotted form and a leading `v`
-dropped must equal the version. The message names the project, the version and
-the tag.
+dropped must equal the version. A recipe with several `versions:` blocks is
+judged the way the resolver judges it: the `strip:` rules of every block apply.
+The message names the project, the version and the tag.
+
+Every exact pin of the run is checked up front, before anything builds: the run
+exits 2 with this code. A mismatch that still surfaces later, from a recipe's
+plan, exits 1 at the end of the run (as does `PASS2-PIN-WITHOUT-TAG`), so a
+bootstrap pass never goes green on a wrong pin.
 
 The lock's spec hash covers the recipe and the version but not the tag, so a
 tag edited by hand, or left over from another version, would otherwise be
 fetched for whatever version the lock names. A recipe that lists GitHub release
 display names (`github: owner/repo/releases`) has no tag derivable from the
 version offline and is not checked.
+
+The up-front check refuses two further cases with the same code and exit 2:
+
+- a project that this platform would skip is still judged, because a wrong tag
+  is a wrong lock whichever platform builds it; and
+- a recipe whose `strip:` rule does not compile as a pattern, the message
+  saying "reading the recipe's strip rules".
+
+A lock pin with no tag (an older lock) or recorded for another version than the
+run's exact pin is not judged here: the first is `PASS2-PIN-WITHOUT-TAG`'s
+business on a registry-only run, the second is left to the plan.
 
 Fix: regenerate the lock, or correct the tag.

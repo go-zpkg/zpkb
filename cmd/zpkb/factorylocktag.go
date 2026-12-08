@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/go-zpkg/zpkb/build"
+	"github.com/go-zpkg/zpkb/pantry"
+	"github.com/go-zpkg/zpkb/versions"
 )
 
 // checkPinsHaveTags is the pre-flight of a registry-only run: an exact pin
@@ -29,6 +31,44 @@ func checkPinsHaveTags(pins map[string]string, tags map[string]build.LockedTag) 
 		}
 	}
 	return nil
+}
+
+// checkLockTagsMatch is the other half of the pre-flight: every exact pin of the
+// run whose lock entry carries a tag for that version is judged against the
+// recipe's own `versions:` rules NOW, so a wrong pin refuses the run before
+// anything builds (a bootstrap pass must fail on it, not record it per recipe).
+// A recipe that cannot be loaded here is left to the plan, which reports it.
+func checkLockTagsMatch(list []string, pins map[string]string, tags map[string]build.LockedTag,
+	load func(proj string) (*pantry.Recipe, error)) error {
+	for _, p := range list {
+		ver, exact := strings.CutPrefix(pins[p], "=")
+		lt, ok := tags[p]
+		if !exact || !ok || lt.Version != ver || lt.Tag == "" {
+			continue
+		}
+		rec, err := load(p)
+		if err != nil {
+			continue
+		}
+		match, err := versions.TagMatchesVersion(rec.Versions, lt.Tag, ver)
+		if err != nil {
+			return fmt.Errorf("%s: %s: reading the recipe's strip rules: %w", build.RefusalLockTagMismatch, p, err)
+		}
+		if !match {
+			return build.TagMismatch(p, ver, lt.Tag)
+		}
+	}
+	return nil
+}
+
+// isLockRefusal reports whether err is a refusal of the lock's pins (a wrong or
+// missing tag), which fails the run whatever its --strict setting.
+func isLockRefusal(err error) bool {
+	if err == nil {
+		return false
+	}
+	m := err.Error()
+	return strings.Contains(m, build.RefusalLockTagMismatch+": ") || strings.Contains(m, build.RefusalPinWithoutTag+": ")
 }
 
 // RefusalOfflineUnpinned is the stable code of a registry-only run that would

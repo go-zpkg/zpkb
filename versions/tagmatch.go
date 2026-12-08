@@ -18,21 +18,30 @@ func TagMatchesVersion(spec any, tag, version string) (bool, error) {
 	case map[string]any:
 		return blockMatches(v, tag, version)
 	case []any:
+		// The resolver (Resolve) applies EVERY block's strip rules to EVERY
+		// candidate of a list, so the derivation here does too: a tag a block
+		// lists is judged under the rules of all of them, not its own alone.
+		var strips []*onigmo.Regexp
 		for _, e := range v {
 			sub, ok := e.(map[string]any)
 			if !ok {
-				if tagToVersion(nil, tag) == version {
-					return true, nil
-				}
 				continue
 			}
-			ok, err := blockMatches(sub, tag, version)
+			if gh, _ := sub["github"].(string); gh != "" && githubMode(gh) == ghReleaseNames {
+				return true, nil
+			}
+			s, err := regexList(sub["strip"])
 			if err != nil {
 				return false, err
 			}
-			if ok {
-				return true, nil
-			}
+			strips = append(strips, s...)
+		}
+		if len(v) == 0 {
+			return false, nil
+		}
+		// With no block there are no strips, and the literals are compared as is.
+		if ok := tagToVersion(strips, tag) == version; ok {
+			return true, nil
 		}
 		return false, nil
 	}

@@ -461,6 +461,16 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 	}
+	if *mirrorFrom == "" && len(lockTags) > 0 {
+		load := func(p string) (*pantry.Recipe, error) {
+			r, _, err := recipeLoader(logicalSet, *overlayDir, *pantryDir, p)
+			return r, err
+		}
+		if err := checkLockTagsMatch(list, pins, lockTags, load); err != nil {
+			fmt.Fprintln(stderr, "factory:", err)
+			return 2
+		}
+	}
 	fmt.Fprintf(stdout, "closure: %d project(s) for %s (from %d requested)\n", len(list), *platform, len(want))
 	if *bootstrap {
 		// Loud, and in the artefact's own log: these artifacts were driven by
@@ -644,6 +654,14 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "factory: %d failed, exiting 1 (--strict or --require-origin)\n", f.failed)
 		return 1
 	}
+	// ⛔ A WRONG LOCK PIN FAILS THE RUN, always. The pre-flight refuses it before
+	// anything builds; one that still surfaces here (a recipe the pre-flight could
+	// not load) must not read as green, because a bootstrap pass builds from the
+	// pins it was given.
+	if f.lockRefused {
+		fmt.Fprintln(stderr, "factory: a lock pin was refused (LOCK-TAG-MISMATCH or PASS2-PIN-WITHOUT-TAG), exiting 1")
+		return 1
+	}
 	// Otherwise per-recipe failures never fail the run: the pantry fills progressively.
 	return 0
 }
@@ -736,6 +754,7 @@ type factory struct {
 	testOnly bool
 
 	ok, skipped, failed int
+	lockRefused         bool // a plan was refused for its lock pin's tag
 	failures            bytes.Buffer
 	failuresDetail      bytes.Buffer
 	// tests holds one line per package tested, in all four states. Kept
@@ -977,6 +996,9 @@ func (f *factory) buildOne(rec *pantry.Recipe, proj, ver string) {
 	plan, err := factoryPlan(f.runner, rec, proj, "="+ver, f.tgt)
 	if err != nil {
 		f.fail(proj, ver, "plan", err)
+		if isLockRefusal(err) {
+			f.lockRefused = true
+		}
 		return
 	}
 	buildTagged := buildTag(proj, plan.Version, f.glibc, plan.Concrete)

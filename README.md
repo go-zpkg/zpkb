@@ -203,7 +203,8 @@ upstream again. With `--offline` a pin without a recorded tag is refused
 project of the run with no exact pin, requested or from the closure
 (`OFFLINE-UNPINNED`), and a tag that
 does not derive to its version under the recipe's `strip:` rules is refused
-(`LOCK-TAG-MISMATCH`); both are documented in the same file.
+(`LOCK-TAG-MISMATCH`), up front, with exit 2 before anything builds (a late one
+exits 1); all are documented in the same file.
 
 ⛔ **A tool that does not go through the compiler driver sees none of this.**
 The sysroot, the `-isystem` dirs and the runtime choice reach a build through
