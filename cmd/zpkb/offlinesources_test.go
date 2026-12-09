@@ -152,6 +152,12 @@ func TestLockSources(t *testing.T) {
 			for _, p := range c.pins {
 				pins = append(pins, pin(p))
 			}
+			// A panic here is a failed assertion of this case, not a crash of the suite.
+			defer func() {
+				if p := recover(); p != nil {
+					t.Fatalf("lockSources panicked: %v", p)
+				}
+			}()
 			l, err := lockSources(nil, "", "", "linux", "x86-64", pins)
 			if c.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), c.wantErr) {
