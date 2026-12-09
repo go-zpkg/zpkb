@@ -182,6 +182,29 @@ func TestLockSourcesRefusesALoaderError(t *testing.T) {
 	}
 }
 
+// A loader that finds no recipe (nil, with or without an error) is refused with
+// "no recipe" naming the project, never dereferenced.
+func TestLockSourcesRefusesAMissingRecipe(t *testing.T) {
+	prev := recipeLoader
+	t.Cleanup(func() { recipeLoader = prev })
+	for name, loadErr := range map[string]error{"nil error": nil, "an error": errors.New("not in the pantry")} {
+		recipeLoader = func(*logical.Set, string, string, string) (*pantry.Recipe, string, error) {
+			return nil, "", loadErr
+		}
+		func() {
+			defer func() {
+				if p := recover(); p != nil {
+					t.Errorf("%s: the missing recipe was dereferenced: %v", name, p)
+				}
+			}()
+			_, err := lockSources(nil, "", "", "linux", "amd64", []lockedPin{pin("a.org")})
+			if err == nil || !strings.Contains(err.Error(), "a.org: no recipe") {
+				t.Errorf("%s: err = %v", name, err)
+			}
+		}()
+	}
+}
+
 func TestSourcesIsADispatchedSubcommand(t *testing.T) {
 	code, _, errs := run2(t, "sources")
 	if code != 2 || !strings.Contains(errs, "usage: zpkb sources") {
