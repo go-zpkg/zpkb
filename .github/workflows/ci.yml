@@ -279,9 +279,30 @@ jobs:
       # invokes. `qemu-user` ships the dynamic `qemu-<arch>`, which is all that
       # `go test -exec` needs, so both are installed and BOTH NAMES are accepted
       # below. go-tex/engine#645 has the full account.
+      #
+      # ⛔ On ubuntu-26.04 image 20261207.23.1 the install above fails where
+      # 20261129.15.1 passed (run 48591474132, `test (ppc64le, qemu)` vs
+      # `test (arm64, qemu)`):
+      #
+      #   E: Unable to locate package qemu-user
+      #   E: Unable to locate package qemu-user-binfmt
+      #
+      # `apt-get update -qq` returned in 1.6 s and hid whatever it reported. The
+      # runner-images build scripts for the two tags are identical on apt sources
+      # (configure-apt-sources.sh), so the index the new image serves lacks
+      # `universe`, where qemu-user lives (UNVERIFIED: this step now prints the
+      # evidence). The index is therefore refreshed with its output visible, and
+      # `universe` is enabled only when the package has no candidate.
       - name: qemu-user
         run: |
-          sudo apt-get update -qq
+          sudo apt-get update
+          if ! apt-cache show qemu-user >/dev/null 2>&1; then
+            echo "::warning::qemu-user not in the apt index; enabling universe"
+            grep -r -H -E '^(Types|URIs|Suites|Components):' /etc/apt/sources.list.d/ || true
+            sudo add-apt-repository -y universe
+            sudo apt-get update
+            apt-cache policy qemu-user
+          fi
           sudo apt-get install -y -qq qemu-user qemu-user-binfmt
           # Named, not assumed: a missing emulator must report itself as a
           # missing tool rather than as a failure on that architecture.
