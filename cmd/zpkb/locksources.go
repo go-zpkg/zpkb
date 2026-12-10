@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/fetch"
@@ -12,7 +13,7 @@ import (
 
 // sourceDownload is a seam: lock-time digesting downloads every source, which
 // a test cannot let run free.
-var sourceDownload = fetch.Download
+var sourceDownload = fetch.DownloadChecked
 
 // sourceDigestOf downloads url and returns the sha256 of what arrived. The
 // bytes are not kept: `zpkb sources` stores them, by digest, outside the sandbox.
@@ -23,6 +24,31 @@ func sourceDigestOf(url string) (string, error) {
 	}
 	os.Remove(path)
 	return digest, nil
+}
+
+// sourceDeclaredSHA is a seam for the `sha:` checksum fetch a lock-time check makes.
+var sourceDeclaredSHA = fetch.DeclaredSHA256
+
+// checkDeclared holds the digest of u to what its recipe declares. An offline
+// build verifies nothing against the network (the lock digest is what it
+// trusts), so the recipe's pin and `sha:` checksum are checked HERE, once, with
+// the network: a lock must not bless bytes the recipe itself would refuse.
+func checkDeclared(u build.SourceURL, digest string) error {
+	if u.SHA256 != "" && !strings.EqualFold(u.SHA256, digest) {
+		return fmt.Errorf("%w: %s\n  pinned by the recipe: %s\n  actually arrived: %s",
+			build.ErrChecksumMismatch, u.URL, u.SHA256, digest)
+	}
+	if u.SHA != "" {
+		want, err := sourceDeclaredSHA(u.SHA, u.URL)
+		if err != nil {
+			return err
+		}
+		if !strings.EqualFold(want, digest) {
+			return fmt.Errorf("%w: %s\n  declared by %s: %s\n  actually arrived: %s",
+				build.ErrChecksumMismatch, u.URL, u.SHA, want, digest)
+		}
+	}
+	return nil
 }
 
 // lockSources records, for every pin, the sha256 of each source its build
@@ -72,6 +98,9 @@ func lockSources(set *logical.Set, overlayDir, pantryDir, osn, arch string, pins
 				// An earlier mirror answered; this one stands in for it.
 			default:
 				d, err := digest(u.URL)
+				if err == nil {
+					err = checkDeclared(u, d)
+				}
 				switch {
 				case err == nil:
 					lk.Sources = append(lk.Sources, sourcelock.Source{Project: p.Project, SHA256: d, URL: u.URL})

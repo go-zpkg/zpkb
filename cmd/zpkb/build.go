@@ -141,6 +141,7 @@ func realBuildRunner(zpkxBin string) *build.Runner {
 		FetchGit:        fetch.FetchGit,
 		FetchFile:       fetch.FetchFile,
 		FetchSHA:        fetch.DeclaredSHA256,
+		Offline:         fetch.OfflineActive(),
 		Touch:           build.TouchAutotools,
 		Run:             runBash,
 		FixUp:           fixup.FixUp,

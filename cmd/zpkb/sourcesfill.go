@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/fetch"
@@ -24,13 +25,14 @@ func storeSource(dir, want string, r io.Reader) error {
 	if err := os.MkdirAll(sub, 0o755); err != nil {
 		return err
 	}
-	// The temp name is built here, not by os.CreateTemp, so it exists even when
-	// the file could not be created: nothing below dereferences a nil file.
-	name := filepath.Join(sub, fmt.Sprintf(".part-%s-%d", want, os.Getpid()))
-	tmp, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o644)
+	// os.CreateTemp opens with O_EXCL under a random name: a store shared with
+	// a sandbox cannot plant a symlink at a predictable name and have the host
+	// write through it.
+	tmp, err := os.CreateTemp(sub, ".part-*")
 	if err != nil {
 		return err
 	}
+	name := tmp.Name()
 	h := sha256.New()
 	_, err = io.Copy(tmp, io.TeeReader(r, h))
 	err = errors.Join(err, tmp.Close())
@@ -80,7 +82,7 @@ func runSourcesFill(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: zpkb sources --lock L --out DIR [--from oci://…]")
 		return 2
 	}
-	lk, err := sourcelock.Read(sourcelock.Path(*lockFile))
+	lk, err := sourcelock.ReadFor(*lockFile)
 	if err != nil {
 		fmt.Fprintln(stderr, "sources:", err)
 		return 2
@@ -131,6 +133,11 @@ func fillOne(dir, sha, url, from string, stderr io.Writer) error {
 			return storeSource(dir, sha, bytes.NewReader(data))
 		case errors.Is(err, artifact.ErrSourceAbsent):
 			// Not mirrored: the upstream is the next place.
+		case strings.Contains(err.Error(), "mirror returned bytes hashing to"):
+			// A mirror that serves other bytes than its address says is
+			// tampered or corrupt: that is a refusal, not a reason to quietly
+			// ask the upstream instead.
+			return fmt.Errorf("%w: the mirror %s answered with other bytes for %s: %v", fetch.ErrSourceDigestMismatch, from, sha, err)
 		default:
 			fmt.Fprintf(stderr, "sources: mirror read of %s failed (%v); trying the upstream\n", sha, err)
 		}

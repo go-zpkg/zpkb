@@ -165,7 +165,7 @@ func TestLocalSourceRefusals(t *testing.T) {
 		}
 		withLocal(t, &LocalSources{Dir: dir, Expect: map[string]string{url: sha}, Offline: true})
 		_, err := Fetch(url, t.TempDir(), 1)
-		if err == nil || !strings.Contains(err.Error(), "fetch: read") {
+		if err == nil || !strings.Contains(err.Error(), "is not a regular file") {
 			t.Fatalf("got %v", err)
 		}
 	})

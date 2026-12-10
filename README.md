@@ -800,10 +800,16 @@ $ zpkb factory --lock base.lock.hcl --source-dir srcs --offline …
 
 `lock -sources` records each pin's source `sha256` in a sidecar,
 `<lock>.sources`, so the lock file and every existing lock reader stay as they
-were; counts and lengths are bounded when it is read. `zpkb sources` fetches
+were; counts and lengths are bounded when it is read. The sidecar (format
+`zpkb-sources 2`) carries a `lock <sha256>` line binding it to the exact bytes of
+its lock: a lock edited or regenerated without `-sources` is refused as
+`SOURCE-LOCK-STALE`. `lock -sources` also holds each digest to what the recipe
+declares (its `sha256` pin and its `sha:` checksum), since an offline run fetches
+neither. `zpkb sources` fetches
 each digest from the mirror by digest, else from upstream, verifies the
 `sha256` and stores `DIR/sha256/<hex>`; bytes that do not hash to the digest
-are refused (`SOURCE-DIGEST-MISMATCH`). With `--source-dir` **and** `--offline`
+are refused (`SOURCE-DIGEST-MISMATCH`), including from a mirror, which is never
+retried against the upstream. With `--source-dir` **and** `--offline`
 the factory never downloads: a source absent from the store is refused before
 any build (`OFFLINE-SOURCE-MISSING`). Online, the store is only an accelerator
 and its bytes are still checked.

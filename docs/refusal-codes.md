@@ -72,6 +72,10 @@ the lock with `zpkb lock`, or drop `--offline`.
 `zpkb factory --offline --source-dir DIR` never downloads. It exits 2, before
 any build, when a pinned source's digest (from the lock's `.sources` sidecar)
 has no `DIR/sha256/<hex>` file. The message names the project and the digest.
+The recipe is read too: a git candidate (never cloned offline), an archive the
+lock lacks, or a mirror group with no archive in the lock is refused the same
+way, and an offline build does not fetch a `sha:` checksum file (the lock
+verified it when it was written).
 
 Fix: run `zpkb sources --lock <lock> --out DIR` with network access, or drop
 `--offline`. Note for builders: `go-zpkg/packages` `builder/sovereign-build.sh`
@@ -87,6 +91,16 @@ message names the project, the expected and the computed digest.
 
 Fix: check that the mirror and upstream still serve the pinned release, or
 re-pin the source and regenerate the lock.
+
+## SOURCE-LOCK-STALE
+
+The `.sources` sidecar (format `zpkb-sources 2`) names, in its mandatory `lock`
+line, the sha256 of the lock file it was written for. `zpkb sources` and
+`zpkb factory --source-dir` exit 2 when the lock's bytes no longer hash to it,
+or when the line is missing: the digests may describe other pins.
+
+Fix: regenerate both with `zpkb lock -sources -o <lock>`. A lock written
+without `-sources` removes the old sidecar.
 
 ## LOCK-TAG-MISMATCH
 

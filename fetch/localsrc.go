@@ -80,14 +80,19 @@ func VerifyStored(dir, sha256hex string) (bool, error) {
 		return false, fmt.Errorf("%w: %q", errSourceDigestNotHex256, sha256hex)
 	}
 	p := SourcePath(dir, sha256hex)
-	got, err := sha256File(p)
+	src, err := openStored(p)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return false, nil
 		}
 		return false, fmt.Errorf("%w: %v", errSourceDirUnreadable, err)
 	}
-	if got != sha256hex {
+	defer src.Close()
+	h := sha256.New()
+	if err := copyBounded(h, src, p); err != nil {
+		return false, fmt.Errorf("%w: %v", errSourceDirUnreadable, err)
+	}
+	if got := hex.EncodeToString(h.Sum(nil)); got != sha256hex {
 		return false, fmt.Errorf("%w: %s holds bytes hashing to %s", ErrSourceDigestMismatch, p, got)
 	}
 	return true, nil
@@ -106,7 +111,7 @@ func (l *LocalSources) localToTemp(url string) (path, digest string, handled boo
 	if !ValidSHA256(want) {
 		return "", "", false, fmt.Errorf("%w: %q recorded for %s", errSourceDigestNotHex256, want, url)
 	}
-	src, err := osOpen(SourcePath(l.Dir, want))
+	src, err := openStored(SourcePath(l.Dir, want))
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			return "", "", false, fmt.Errorf("%w: %v", errSourceDirUnreadable, err)
@@ -125,7 +130,7 @@ func (l *LocalSources) localToTemp(url string) (path, digest string, handled boo
 	// bytes that do not hash to the recorded digest are refused, not trusted by
 	// their name.
 	h := sha256.New()
-	_, err = io.Copy(tmp, io.TeeReader(src, h))
+	err = copyBounded(io.MultiWriter(tmp, h), src, SourcePath(l.Dir, want))
 	tmp.Close()
 	if err != nil {
 		osRemove(tmp.Name())
@@ -149,7 +154,7 @@ func (l *LocalSources) checkDownloaded(url, digest string) error {
 }
 
 // Download fetches url to a temp file the caller removes, and returns its path
-// and sha256. `zpkb lock` and `zpkb sources` use it to learn and to fill.
+// and sha256.
 func Download(url string) (path, digest string, err error) {
 	path, err = download(url)
 	if err != nil {
@@ -161,4 +166,55 @@ func Download(url string) (path, digest string, err error) {
 		return "", "", fmt.Errorf("fetch: digest %s: %w", url, err)
 	}
 	return path, digest, nil
+}
+
+// DownloadChecked is Download for `zpkb lock` and `zpkb sources`, which learn
+// and fill: it is the SAME fetcher a recipe author digests with (digestKept), so
+// a body whose magic bytes are not its archive's (a page served with 200) is
+// refused rather than recorded as the source's truth.
+func DownloadChecked(url string) (path, digest string, err error) {
+	path, digest, _, err = digestKept(url)
+	return path, digest, err
+}
+
+// MaxStoredSource bounds one file read from a source store: a store is shared
+// with the sandbox, so a link to an endless device must not fill the disk.
+var MaxStoredSource int64 = 8 << 30
+
+// OfflineActive reports whether a source store is installed in strict (offline)
+// mode: nothing may touch the network, whatever the fetcher.
+func OfflineActive() bool { return Local != nil && Local.Offline }
+
+// openStored opens a store entry that must be a regular file. A FIFO would
+// block the run, a device would never end, and a link is how a store shared
+// with the sandbox points the host elsewhere.
+func openStored(p string) (*os.File, error) {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s is not a regular file (%s)", p, fi.Mode().Type())
+	}
+	f, err := osOpen(p)
+	if err != nil {
+		return nil, err
+	}
+	if fi, err := f.Stat(); err != nil || !fi.Mode().IsRegular() {
+		f.Close()
+		return nil, fmt.Errorf("%s is not a regular file", p)
+	}
+	return f, nil
+}
+
+// copyBounded copies src to dst and refuses more than MaxStoredSource bytes.
+func copyBounded(dst io.Writer, src io.Reader, name string) error {
+	n, err := io.Copy(dst, io.LimitReader(src, MaxStoredSource+1))
+	if err != nil {
+		return err
+	}
+	if n > MaxStoredSource {
+		return fmt.Errorf("%s is larger than the %d bytes a source may be", name, MaxStoredSource)
+	}
+	return nil
 }

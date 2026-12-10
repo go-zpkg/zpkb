@@ -134,7 +134,7 @@ func TestLockSources(t *testing.T) {
 				}
 			}, ""},
 		{"an extra source is fetched in full", map[string]*pantry.Recipe{
-			"a.org": {Distributable: "https://x/a.tgz", Sources: []any{map[string]any{"url": "https://x/e.tgz", "sha256": hexN("1")}}}},
+			"a.org": {Distributable: "https://x/a.tgz", Sources: []any{map[string]any{"url": "https://x/e.tgz", "sha256": osrcSHA([]byte("e"))}}}},
 			[]string{"a.org"}, body,
 			func(t *testing.T, l sourcelock.Lock, _ []string) {
 				if len(l.Sources) != 2 {
@@ -297,10 +297,34 @@ func TestLockSourcesFlagRefusals(t *testing.T) {
 func writeSidecar(t *testing.T, l sourcelock.Lock) string {
 	t.Helper()
 	lock := filepath.Join(t.TempDir(), "x.lock.hcl")
+	bindSidecar(t, lock, l)
+	return lock
+}
+
+// bindExisting writes the sidecar bound to a lock file that already exists.
+func bindExisting(t *testing.T, lock string, l sourcelock.Lock) {
+	t.Helper()
+	body, err := os.ReadFile(lock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.LockSHA256 = sourcelock.DigestOf(body)
 	if err := os.WriteFile(sourcelock.Path(lock), l.Render(), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	return lock
+}
+
+// bindSidecar writes a lock file and the sidecar bound to its bytes.
+func bindSidecar(t *testing.T, lock string, l sourcelock.Lock) {
+	t.Helper()
+	body := []byte("# lock bytes\n")
+	if err := os.WriteFile(lock, body, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	l.LockSHA256 = sourcelock.DigestOf(body)
+	if err := os.WriteFile(sourcelock.Path(lock), l.Render(), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func oneSourceLock(data []byte) sourcelock.Lock {
@@ -516,7 +540,7 @@ func TestCheckOfflineSources(t *testing.T) {
 		Git:  map[string][]string{"git.org": {"https://g/r.git"}},
 		None: map[string]bool{"none.org": true},
 	}
-	if err := checkOfflineSources([]string{"have.org", "none.org"}, lk, dir); err != nil {
+	if err := checkOfflineSources([]string{"have.org", "none.org"}, lk, dir, nil); err != nil {
 		t.Errorf("a complete run was refused: %v", err)
 	}
 	for name, tc := range map[string]struct{ project, code string }{
@@ -524,13 +548,13 @@ func TestCheckOfflineSources(t *testing.T) {
 		"a git source":        {"git.org", "OFFLINE-SOURCE-MISSING"},
 		"not in the store":    {"lack.org", "OFFLINE-SOURCE-MISSING"},
 	} {
-		err := checkOfflineSources([]string{"have.org", tc.project}, lk, dir)
+		err := checkOfflineSources([]string{"have.org", tc.project}, lk, dir, nil)
 		if !errors.Is(err, fetch.ErrOfflineSourceMissing) || !strings.Contains(err.Error(), tc.code) || !strings.Contains(err.Error(), tc.project) {
 			t.Errorf("%s: %v", name, err)
 		}
 	}
 	os.WriteFile(fetch.SourcePath(dir, sha), []byte("tampered"), 0o644)
-	err := checkOfflineSources([]string{"have.org"}, lk, dir)
+	err := checkOfflineSources([]string{"have.org"}, lk, dir, nil)
 	if !errors.Is(err, fetch.ErrSourceDigestMismatch) || !strings.HasPrefix(err.Error(), "have.org: ") {
 		t.Errorf("a tampered entry: %v", err)
 	}
@@ -582,7 +606,7 @@ func TestFactorySourceDir(t *testing.T) {
 	t.Run("offline, a source missing from the store is refused before any build", func(t *testing.T) {
 		h := setup(t)
 		lock := writeTestLock(t, pins)
-		os.WriteFile(sourcelock.Path(lock), oneSourceLock(data).Render(), 0o644)
+		bindExisting(t, lock, oneSourceLock(data))
 		code := h.run(t, "--offline", "--source-dir", t.TempDir(), "--lock", lock, "--no-closure")
 		if code != 2 || !strings.Contains(h.errb.String(), "OFFLINE-SOURCE-MISSING") {
 			t.Fatalf("code %d: %s", code, h.errb.String())
@@ -594,7 +618,7 @@ func TestFactorySourceDir(t *testing.T) {
 	t.Run("offline, a project the sidecar lacks is refused", func(t *testing.T) {
 		h := setup(t)
 		lock := writeTestLock(t, pins)
-		os.WriteFile(sourcelock.Path(lock), sourcelock.Lock{None: map[string]bool{"other.org": true}}.Render(), 0o644)
+		bindExisting(t, lock, sourcelock.Lock{None: map[string]bool{"other.org": true}})
 		code := h.run(t, "--offline", "--source-dir", t.TempDir(), "--lock", lock, "--no-closure")
 		if code != 2 || !strings.Contains(h.errb.String(), "not in the source lock") {
 			t.Fatalf("code %d: %s", code, h.errb.String())
@@ -603,7 +627,7 @@ func TestFactorySourceDir(t *testing.T) {
 	t.Run("offline, a complete store lets the run start", func(t *testing.T) {
 		h := setup(t)
 		lock := writeTestLock(t, pins)
-		os.WriteFile(sourcelock.Path(lock), oneSourceLock(data).Render(), 0o644)
+		bindExisting(t, lock, oneSourceLock(data))
 		dir := t.TempDir()
 		os.MkdirAll(filepath.Join(dir, "sha256"), 0o755)
 		os.WriteFile(fetch.SourcePath(dir, sha), data, 0o644)

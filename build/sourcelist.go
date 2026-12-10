@@ -12,6 +12,11 @@ type SourceURL struct {
 	// mirrors of ONE source, so one of them is enough; everything else
 	// (Mirror false) is fetched in full.
 	Mirror bool
+	// SHA256 is the digest the recipe pins for the source, "" when it pins none.
+	SHA256 string
+	// SHA is the recipe's `sha:` URL, the checksum file a build reads for the
+	// archive, "" when there is none.
+	SHA string
 }
 
 // RecipeSourceURLs lists what Build would fetch for recipe at version and tag
@@ -25,7 +30,7 @@ func RecipeSourceURLs(r *pantry.Recipe, version, tag, platform, arch string) ([]
 			return nil, err
 		}
 		for _, s := range srcs {
-			out = append(out, SourceURL{URL: s.url, Git: s.git, Mirror: len(srcs) > 1})
+			out = append(out, SourceURL{URL: s.url, Git: s.git, Mirror: len(srcs) > 1, SHA256: s.sha256, SHA: s.sha})
 		}
 	}
 	extras, err := extraSourcesOf(r.Sources, version, tag)
@@ -37,7 +42,7 @@ func RecipeSourceURLs(r *pantry.Recipe, version, tag, platform, arch string) ([]
 		return nil, err
 	}
 	for _, s := range extras {
-		out = append(out, SourceURL{URL: s.url})
+		out = append(out, SourceURL{URL: s.url, SHA256: s.sha256})
 	}
 	return out, nil
 }

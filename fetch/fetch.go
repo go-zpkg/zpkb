@@ -299,7 +299,16 @@ func ExtractTarGzFile(src, destDir string, strip int) error {
 // hash it landed on. A tag is a moving target — it can be deleted and re-cut at
 // different content, and nothing in a clone says it was — so the commit is the
 // only thing about a git source worth attesting.
+//
+// UNDER AN OFFLINE SOURCE STORE IT NEVER CLONES: a checkout has no archive
+// digest, so nothing a lock recorded can vouch for it, and a candidate list
+// that tries git first would otherwise reach the network (and build an
+// unverified tree) beside a store that holds the verified archive. The refusal
+// is ErrOfflineSourceMissing, so the runner falls through to the next candidate.
 func FetchGit(repoURL, ref, destDir string) (string, error) {
+	if OfflineActive() {
+		return "", fmt.Errorf("%w: %s is a git checkout, which has no archive digest and is never cloned by an offline run", ErrOfflineSourceMissing, repoURL)
+	}
 	// pkgx marks a git distributable with a "git+" URL prefix (e.g.
 	// git+https://github.com/o/r); strip it to the plain transport scheme that
 	// go-git (and git) actually speak.

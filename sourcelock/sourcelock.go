@@ -18,10 +18,17 @@
 //
 // Line oriented, UTF-8, bounded (MaxBytes, MaxLines, MaxURL, MaxProject):
 //
-//	zpkb-sources 1
+//	zpkb-sources 2
+//	lock <sha256-hex of the lock file's bytes>
 //	source <project> <sha256-hex> <url>
 //	git <project> <url>
 //	none <project>
+//
+// `lock` BINDS the record to the lock it was computed for: a sidecar left
+// beside a lock that was rewritten since (another version, another platform,
+// a `zpkb lock` run without -sources) names a different hash and is refused,
+// whole, before anything builds. It is mandatory; version 1 had none and is
+// refused with a request to lock again.
 //
 // `none` says the project fetches nothing, so its absence is not a hole.
 // `git` says a source is a git checkout, which has no archive digest and so
@@ -31,6 +38,9 @@ package sourcelock
 import (
 	"bufio"
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -44,7 +54,7 @@ import (
 // Bounds of a source lock. A closure of a few hundred projects holds a few
 // thousand lines; these are an order of magnitude above that.
 const (
-	Header     = "zpkb-sources 1"
+	Header     = "zpkb-sources 2"
 	MaxBytes   = 8 << 20
 	MaxLines   = 100000
 	MaxURL     = 2048
@@ -60,7 +70,9 @@ type Source struct {
 
 // Lock is the parsed record.
 type Lock struct {
-	Sources []Source
+	// LockSHA256 is the sha256 of the lock file this record was computed for.
+	LockSHA256 string
+	Sources    []Source
 	// Git is project -> URLs of git sources.
 	Git map[string][]string
 	// None is the set of projects that fetch nothing.
@@ -83,6 +95,49 @@ func Read(path string) (Lock, error) {
 		return Lock{}, err
 	}
 	return Parse(data)
+}
+
+// RefusalStale is the stable code of a sidecar computed for another lock than
+// the one beside it. ErrStale carries it.
+const RefusalStale = "SOURCE-LOCK-STALE"
+
+// ErrStale is the error ReadFor returns for a sidecar that is not this lock's.
+var ErrStale = errors.New(RefusalStale)
+
+// maxLockBytes bounds the lock file read to hash it.
+var maxLockBytes int64 = 64 << 20
+
+// DigestOf is the sha256, in lowercase hex, that a sidecar's `lock` entry holds
+// for the lock file bytes b.
+func DigestOf(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// ReadFor reads the sidecar of the lock at lockPath and refuses it unless it
+// was computed for exactly the bytes now in that lock.
+func ReadFor(lockPath string) (Lock, error) {
+	f, err := os.Open(lockPath)
+	if err != nil {
+		return Lock{}, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, maxLockBytes+1))
+	if err != nil {
+		return Lock{}, err
+	}
+	if int64(len(data)) > maxLockBytes {
+		return Lock{}, fmt.Errorf("source lock: %s is larger than %d bytes", lockPath, maxLockBytes)
+	}
+	lk, err := Read(Path(lockPath))
+	if err != nil {
+		return lk, err
+	}
+	if want := DigestOf(data); lk.LockSHA256 != want {
+		return Lock{}, fmt.Errorf("%w: %s was computed for a lock hashing to %s, but %s now hashes to %s — lock again with `zpkb lock -sources`",
+			ErrStale, Path(lockPath), lk.LockSHA256, lockPath, want)
+	}
+	return lk, nil
 }
 
 func fieldOK(s string, max int) bool {
@@ -126,6 +181,11 @@ func Parse(data []byte) (Lock, error) {
 		}
 		f := strings.Fields(line)
 		switch {
+		case f[0] == "lock" && len(f) == 2:
+			if !fetch.ValidSHA256(f[1]) || l.LockSHA256 != "" {
+				return Lock{}, fmt.Errorf("source lock line %d: malformed or repeated lock entry", n)
+			}
+			l.LockSHA256 = f[1]
 		case f[0] == "source" && len(f) == 4:
 			s := Source{Project: f[1], SHA256: f[2], URL: f[3]}
 			if !fieldOK(s.Project, MaxProject) || !fieldOK(s.URL, MaxURL) || !fetch.ValidSHA256(s.SHA256) {
@@ -157,6 +217,9 @@ func Parse(data []byte) (Lock, error) {
 	}
 	if !sawHeader {
 		return Lock{}, fmt.Errorf("source lock: empty, no %q header", Header)
+	}
+	if l.LockSHA256 == "" {
+		return Lock{}, fmt.Errorf("source lock: no lock entry binding it to a lock file")
 	}
 	return l, nil
 }
@@ -194,6 +257,9 @@ func (l Lock) Knows(project string) bool {
 func (l Lock) Render() []byte {
 	var b bytes.Buffer
 	b.WriteString(Header + "\n")
+	if l.LockSHA256 != "" {
+		fmt.Fprintf(&b, "lock %s\n", l.LockSHA256)
+	}
 	srcs := append([]Source(nil), l.Sources...)
 	sort.Slice(srcs, func(i, j int) bool {
 		if srcs[i].Project != srcs[j].Project {

@@ -31,7 +31,10 @@ func TestRecipeSourceURLs(t *testing.T) {
 					extra("https://x/darwin.tgz", []any{"darwin"}),
 				},
 			},
-			[]SourceURL{{URL: "https://x/a.tgz"}, {URL: "https://x/all.tgz"}, {URL: "https://x/linux.tgz"}}},
+			[]SourceURL{{URL: "https://x/a.tgz"}, {URL: "https://x/all.tgz", SHA256: digA}, {URL: "https://x/linux.tgz", SHA256: digA}}},
+		{"a pinned digest and a checksum URL are carried",
+			pantry.Recipe{Distributable: map[string]any{"url": "https://x/a.tgz", "sha256": digA, "sha": "https://x/a.tgz.sha256"}},
+			[]SourceURL{{URL: "https://x/a.tgz", SHA256: digA, SHA: "https://x/a.tgz.sha256"}}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

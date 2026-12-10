@@ -168,21 +168,30 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 	bad, failedLookups := unpublishedPins(pins, osn, arch)
 	reportUnpublished(stderr, pins, bad, failedLookups, *platform, lockModeOf(*runnable), len(unresolved))
 	if *out != "" {
-		if err := osWriteFile(*out, []byte(b.String()), 0o644); err != nil {
-			fmt.Fprintln(stderr, "lock:", err)
-			return 1
-		}
+		// The sidecar is bound to the lock bytes (its `lock` line), so it is
+		// computed first and written first: a crash between the two writes
+		// leaves a sidecar whose binding fails, never a lock with an old,
+		// unrelated sidecar beside it. Without -sources an old sidecar is
+		// removed, for the same reason.
 		if *withSources {
 			sl, err := lockSources(lset, *overlayDir, *pantryDir, osn, arch, pins)
 			if err != nil {
 				fmt.Fprintln(stderr, "lock:", err)
 				return 1
 			}
+			sl.LockSHA256 = sourcelock.DigestOf([]byte(b.String()))
 			if err := osWriteFile(sourcelock.Path(*out), sl.Render(), 0o644); err != nil {
 				fmt.Fprintln(stderr, "lock:", err)
 				return 1
 			}
 			fmt.Fprintf(stderr, "lock: %d source digest(s) → %s\n", len(sl.Sources), sourcelock.Path(*out))
+		} else if err := osRemove(sourcelock.Path(*out)); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(stderr, "lock:", err)
+			return 1
+		}
+		if err := osWriteFile(*out, []byte(b.String()), 0o644); err != nil {
+			fmt.Fprintln(stderr, "lock:", err)
+			return 1
 		}
 		fmt.Fprintf(stderr, "lock: %d project(s) pinned → %s\n", len(pins), *out)
 	} else {
@@ -201,6 +210,7 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 var (
 	lockNow     = time.Now
 	osWriteFile = os.WriteFile
+	osRemove    = os.Remove
 	// recipeLoader is a seam: a project the closure walked but whose recipe
 	// the per-project read cannot get is a HOLE in the lock, and the branch
 	// that names it is not reachable with a real pantry.
