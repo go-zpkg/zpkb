@@ -144,12 +144,29 @@ func TestDeriveSources(t *testing.T) {
 	})
 	t.Run("a recipe that cannot be read is an error", func(t *testing.T) {
 		bad := deriveSources(tags, func(string) (*pantry.Recipe, error) { return nil, errors.New("gone") }, "linux", "x86-64")
+		defer func() {
+			if p := recover(); p != nil {
+				t.Errorf("an unreadable recipe was dereferenced: %v", p)
+			}
+		}()
 		if _, err := bad("a.org"); err == nil || !strings.Contains(err.Error(), "gone") {
 			t.Errorf("err = %v", err)
 		}
 	})
+	t.Run("a usable recipe returned with an error is still an error", func(t *testing.T) {
+		both := deriveSources(tags, func(string) (*pantry.Recipe, error) { return r, errors.New("half read") }, "linux", "x86-64")
+		urls, err := both("a.org")
+		if err == nil || urls != nil || !strings.Contains(err.Error(), "half read") {
+			t.Errorf("urls=%v err=%v", urls, err)
+		}
+	})
 	t.Run("no recipe and no error is still an error", func(t *testing.T) {
 		none := deriveSources(tags, func(string) (*pantry.Recipe, error) { return nil, nil }, "linux", "x86-64")
+		defer func() {
+			if p := recover(); p != nil {
+				t.Errorf("a nil recipe was dereferenced: %v", p)
+			}
+		}()
 		if _, err := none("a.org"); err == nil {
 			t.Error("a nil recipe was accepted")
 		}
@@ -170,6 +187,11 @@ func TestStoreSourceReportsAnUnwritableStore(t *testing.T) {
 		f.Close()
 		t.Skip("directory permissions are not enforced here (root?)")
 	}
+	defer func() {
+		if p := recover(); p != nil {
+			t.Errorf("the temp-file error was ignored and the nil file used: %v", p)
+		}
+	}()
 	if err := storeSource(dir, osrcSHA([]byte("x")), strings.NewReader("x")); err == nil {
 		t.Fatal("an unwritable store was not reported")
 	}
