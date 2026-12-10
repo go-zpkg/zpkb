@@ -117,10 +117,62 @@ func TestLockSourcesChecksWhatTheRecipeDeclares(t *testing.T) {
 			t.Error(err)
 		}
 		sourceDeclaredSHA = func(string, string) (string, error) { return "", errors.New("no checksum") }
-		if err := run(t, &pantry.Recipe{Distributable: map[string]any{"url": "https://x/a.tgz", "sha": "https://x/a.sha256"}}); err == nil {
-			t.Error("an unreadable checksum file was ignored")
+		err := run(t, &pantry.Recipe{Distributable: map[string]any{"url": "https://x/a.tgz", "sha": "https://x/a.sha256"}})
+		if err == nil || errors.Is(err, build.ErrChecksumMismatch) || !strings.Contains(err.Error(), "no checksum") {
+			t.Errorf("an unreadable checksum file must surface as itself, got %v", err)
 		}
 	})
+}
+
+func TestDeriveSources(t *testing.T) {
+	tags := map[string]build.LockedTag{"a.org": {Version: "1.0", Tag: "v1.0"}}
+	r := &pantry.Recipe{Distributable: map[string]any{"url": "https://x/a-{{version}}.tgz"}}
+	loaded := ""
+	load := func(p string) (*pantry.Recipe, error) { loaded = p; return r, nil }
+	derive := deriveSources(tags, load, "linux", "x86-64")
+	t.Run("an unlocked project is not derived", func(t *testing.T) {
+		urls, err := derive("b.org")
+		if urls != nil || err != nil || loaded != "" {
+			t.Errorf("urls=%v err=%v loaded=%q", urls, err, loaded)
+		}
+	})
+	t.Run("a locked project lists its sources at the locked version", func(t *testing.T) {
+		urls, err := derive("a.org")
+		if err != nil || len(urls) != 1 || urls[0].URL != "https://x/a-1.0.0.tgz" {
+			t.Errorf("urls=%v err=%v", urls, err)
+		}
+	})
+	t.Run("a recipe that cannot be read is an error", func(t *testing.T) {
+		bad := deriveSources(tags, func(string) (*pantry.Recipe, error) { return nil, errors.New("gone") }, "linux", "x86-64")
+		if _, err := bad("a.org"); err == nil || !strings.Contains(err.Error(), "gone") {
+			t.Errorf("err = %v", err)
+		}
+	})
+	t.Run("no recipe and no error is still an error", func(t *testing.T) {
+		none := deriveSources(tags, func(string) (*pantry.Recipe, error) { return nil, nil }, "linux", "x86-64")
+		if _, err := none("a.org"); err == nil {
+			t.Error("a nil recipe was accepted")
+		}
+	})
+}
+
+func TestStoreSourceReportsAnUnwritableStore(t *testing.T) {
+	dir := t.TempDir()
+	sub := filepath.Join(dir, "sha256")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(sub, 0o500); err != nil {
+		t.Skip("no chmod")
+	}
+	t.Cleanup(func() { os.Chmod(sub, 0o755) })
+	if f, err := os.CreateTemp(sub, "probe"); err == nil {
+		f.Close()
+		t.Skip("directory permissions are not enforced here (root?)")
+	}
+	if err := storeSource(dir, osrcSHA([]byte("x")), strings.NewReader("x")); err == nil {
+		t.Fatal("an unwritable store was not reported")
+	}
 }
 
 // A store shared with a sandbox: a symlink planted at the old, predictable

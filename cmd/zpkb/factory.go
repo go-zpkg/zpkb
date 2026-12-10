@@ -478,17 +478,11 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if srcLock != nil {
-			derive := func(p string) ([]build.SourceURL, error) {
-				lt, ok := lockTags[p]
-				if !ok {
-					return nil, nil
-				}
+			load := func(p string) (*pantry.Recipe, error) {
 				r, _, err := recipeLoader(logicalSet, *overlayDir, *pantryDir, p)
-				if err != nil || r == nil {
-					return nil, fmt.Errorf("no recipe: %v", err)
-				}
-				return build.RecipeSourceURLs(r, lt.Version, lt.Tag, osn, arch)
+				return r, err
 			}
+			derive := deriveSources(lockTags, load, osn, arch)
 			if err := checkOfflineSources(list, *srcLock, *sourceDir, derive); err != nil {
 				fmt.Fprintln(stderr, "factory:", err)
 				return 2
