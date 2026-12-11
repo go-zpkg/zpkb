@@ -1,6 +1,6 @@
 module github.com/go-zpkg/zpkb
 
-go 1.27.4
+go 1.27.5
 
 require (
 	github.com/ProtonMail/go-crypto v1.1.6
