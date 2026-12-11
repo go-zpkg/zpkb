@@ -1,6 +1,66 @@
 package main
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
+
+// ⛔ A purl is read back as the name and version it was built from, whatever
+// those hold (ECMA-427 §5.4, §5.6.5). Before the encoding, a version with "@"
+// moved the separator, and "?" or "#" opened a qualifier or a subpath.
+func TestPurlRoundTripsWhateverTheVersionHolds(t *testing.T) {
+	for _, c := range []struct{ project, version string }{
+		{"gnu.org/bash", "5.2.37"},
+		{"gnu.org/bash", "1.2+build"},
+		{"gnu.org/bash", "1.2~rc1"},
+		{"gnu.org/bash", "1@2"},
+		{"gnu.org/bash", "1?x=y"},
+		{"gnu.org/bash", "1#frag"},
+		{"gnu.org/bash", "1/2"},
+		{"gnu.org/bash", "100%"},
+		{"gnu.org/bash", "%41"},
+		{"gnu.org/bash", "a b"},
+		{"gnu.org/bash", "é"},
+		{"x@y/z?q#r", "1.0"},
+		{"a//b", "1.0"},
+	} {
+		uri := purlFor(c.project, c.version)
+		p, v, ok := cutPurl(uri)
+		if !ok || p != c.project || v != c.version {
+			t.Errorf("purlFor(%q, %q) = %q reads back as %q @ %q (ok=%v)", c.project, c.version, uri, p, v, ok)
+		}
+		// Separators that are not separators must not survive unencoded.
+		rest := uri[len(purlPrefix):]
+		if strings.Count(rest, "@") != 1 || strings.ContainsAny(rest, "?# ") {
+			t.Errorf("%q carries an unencoded separator", uri)
+		}
+	}
+}
+
+// A name made of unreserved characters is spelled as before the encoding, so
+// no published identity moves; "+" is the one ordinary character that does.
+func TestPurlSpellingOfOrdinaryNamesIsUnchanged(t *testing.T) {
+	if got, want := purlFor("gnu.org/c++", "1.0_1"), "pkg:generic/gnu.org/c%2B%2B@1.0_1"; got != want {
+		t.Errorf("purlFor = %q, want %q", got, want)
+	}
+	if got, want := purlFor("go.dev", "1.25.3-rc.1"), "pkg:generic/go.dev@1.25.3-rc.1"; got != want {
+		t.Errorf("purlFor = %q, want %q", got, want)
+	}
+}
+
+// A purl minted before the encoding, holding a bare "+" or "%", still reads.
+func TestPurlMintedBeforeTheEncodingStillReads(t *testing.T) {
+	for _, c := range []struct{ uri, project, version string }{
+		{"pkg:generic/gnu.org/bash@1.2+b", "gnu.org/bash", "1.2+b"},
+		{"pkg:generic/gnu.org/bash@100%", "gnu.org/bash", "100%"},
+		{"pkg:pkgx/x@1@2", "x@1", "2"},
+	} {
+		p, v, ok := cutPurl(c.uri)
+		if !ok || p != c.project || v != c.version {
+			t.Errorf("cutPurl(%q) = %q @ %q (ok=%v)", c.uri, p, v, ok)
+		}
+	}
+}
 
 // ⛔⛔ EVERY ARTIFACT ALREADY PUBLISHED RECORDS `pkg:pkgx/`, AND THIS COMMAND'S
 // JOB IS TO ANSWER ABOUT ARTIFACTS THAT EXIST.
