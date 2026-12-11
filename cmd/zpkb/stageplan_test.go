@@ -406,12 +406,16 @@ func FuzzParseStagePlan(f *testing.F) {
 	f.Add([]byte(`{"schema":1,"dist":"oci://x/y","platform":"linux/x86-64","builder":"b","time":0,"artifacts":[]}`))
 	f.Add([]byte(`{"schema":1,"dist":"oci://x/y","platform":"linux/x86-64","builder":"b","time":0,"artifacts":[{"project":"a.org","version":"1.0","tag":"1.0","os":"linux","arch":"x86-64","file":"a.org/v1.0.tar.gz","sha256":"` + strings.Repeat("0", 64) + `","size":1,"glibc":"","spec":"","source":{"uri":"","sha256":"","commit":""},"build_env":[],"bootstrap":""}]}`))
 	f.Add([]byte(`{"schema":1,"dist":"oci://x/y","platform":"linux/x86-64","builder":"b","time":0,"artifacts":[{"file":"../x"}]}`))
+	f.Add([]byte(`{"schema":1,"dist":"oci://x/y","platform":"linux/x86-64","builder":"b","time":0,"artifacts":[{"project":"a.org","version":"1..0","tag":"1..0","os":"linux","arch":"x86-64","file":"a.org/v1.tar.gz","sha256":"` + strings.Repeat("0", 64) + `","size":1,"glibc":"","spec":"","source":{"uri":"","sha256":"","commit":""},"build_env":[],"bootstrap":""}]}`))
 	f.Fuzz(func(t *testing.T, data []byte) {
 		p, err := parseStagePlan(data)
 		if err != nil {
 			return
 		}
 		for _, e := range p.Artifacts {
+			if strings.Contains(e.Version, "..") || strings.Contains(e.Project, "..") {
+				t.Fatalf("accepted a parent reference in %q %q", e.Project, e.Version)
+			}
 			if e.File == "" || filepath.IsAbs(e.File) || strings.Contains(e.File, "..") || strings.Contains(e.File, `\`) {
 				t.Fatalf("accepted file %q", e.File)
 			}
