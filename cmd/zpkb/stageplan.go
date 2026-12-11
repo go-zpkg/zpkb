@@ -330,6 +330,11 @@ func (e stageEntry) validate(plan *stagePlan) error {
 	if strings.Contains(e.Project, "..") {
 		return fmt.Errorf("%s: bad project %q", label, e.Project)
 	}
+	// The version goes into the artifact file name; a ".." in it would be
+	// refused later as a bad file, so name the field that holds it.
+	if strings.Contains(e.Version, "..") {
+		return fmt.Errorf("%s: bad version %q", label, e.Version)
+	}
 	if want := e.OS + "/" + e.Arch; want != plan.Platform {
 		return fmt.Errorf("%s: platform %s, plan is for %s", label, want, plan.Platform)
 	}
