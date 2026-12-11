@@ -330,8 +330,9 @@ func (e stageEntry) validate(plan *stagePlan) error {
 	if strings.Contains(e.Project, "..") {
 		return fmt.Errorf("%s: bad project %q", label, e.Project)
 	}
-	// The version goes into the artifact file name; a ".." in it would be
-	// refused later as a bad file, so name the field that holds it.
+	// The version goes into the OCI tag (buildTag) and the purl, not into the
+	// file name (that comes from File, checked below). Nothing later would
+	// refuse a "1..0", so refuse a parent reference here, as for project.
 	if strings.Contains(e.Version, "..") {
 		return fmt.Errorf("%s: bad version %q", label, e.Version)
 	}
