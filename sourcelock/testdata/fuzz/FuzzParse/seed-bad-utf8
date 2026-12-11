@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("zpkb-sources 1\nnone \xff\xfe\ngit \x01 u\n")

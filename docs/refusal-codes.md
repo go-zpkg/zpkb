@@ -26,3 +26,111 @@ declared them, and pass 2 stopped on `no libcxx.llvm.org for linux/x86-64`
 hours into the run.
 
 Fix: add the named project(s) to the recipe list, in order after `llvm.org`.
+
+## SOURCE-VERSION-ABSENT
+
+A build fails with this code, naming `project@version`, when every source URL
+of its recipe answered 404 or 410 for the version it was building.
+
+Why: an exact pin (`--versions "=X"`, or a lock) is planned with no network,
+because the lock's sha256 stands for the version's existence and pass 2 runs
+without a network. A pin of a version that does not exist upstream therefore
+passes the plan and is first refused here, at the fetch. Other fetch failures
+(5xx, transport, checksum) keep their own messages.
+
+Fix: correct the pin or the lock; the version named does not exist upstream.
+
+## PASS2-PIN-WITHOUT-TAG
+
+`zpkb factory --offline` exits 2, before building anything, when an exact pin
+(`project@=X`, or a `--lock` pin) has no upstream tag recorded in the lock for
+that version. The message names the project and the version.
+
+A registry-only run does not list an upstream, so it cannot learn which tag a
+pinned version came from, and the tag is what a download URL
+(`{{version.tag}}`) needs. It never falls back to the network: that would turn
+an offline run into one that works until a host is unreachable. An exact pin
+whose lock entry carries a tag skips the upstream listing entirely.
+
+Fix: regenerate the lock with `zpkb lock`, which records `tag = "..."` for each
+pin it resolved from the recipe, or drop `--offline`. A lock written before the
+tag field existed has no tags.
+
+## OFFLINE-UNPINNED
+
+`zpkb factory --offline` exits 2, before any network call, when the run would
+have to resolve a project that has no exact pin. That covers a requested project
+and a closure dependency alike (a dependency is resolved with `*` unless pinned).
+The message names the first such project, in run order. A mirror run
+(`--mirror-from`) resolves nothing and is not checked.
+
+Fix: pin the project (`project@=X`, or a `--lock` pin, with its tag), add it to
+the lock with `zpkb lock`, or drop `--offline`.
+
+## OFFLINE-SOURCE-MISSING
+
+`zpkb factory --offline --source-dir DIR` never downloads. It exits 2, before
+any build, when a pinned source's digest (from the lock's `.sources` sidecar)
+has no `DIR/sha256/<hex>` file. The message names the project and the digest.
+The recipe is read too: a git candidate (never cloned offline), an archive the
+lock lacks, or a mirror group with no archive in the lock is refused the same
+way, and an offline build does not fetch a `sha:` checksum file (the lock
+verified it when it was written).
+
+Fix: run `zpkb sources --lock <lock> --out DIR` with network access, or drop
+`--offline`. Note for builders: `go-zpkg/packages` `builder/sovereign-build.sh`
+must keep `SOURCE_DIR` like `OFFLINE` and run `zpkb sources` on the host.
+
+## SOURCE-DIGEST-MISMATCH
+
+`zpkb sources` exits 1 on bytes whose `sha256` is not the digest the lock
+records, whether they came from the mirror or from upstream, and stores
+nothing. The factory refuses a store file that does not hash to its name the
+same way. The
+message names the project, the expected and the computed digest.
+
+Fix: check that the mirror and upstream still serve the pinned release, or
+re-pin the source and regenerate the lock.
+
+## SOURCE-LOCK-STALE
+
+The `.sources` sidecar (format `zpkb-sources 2`) names, in its mandatory `lock`
+line, the sha256 of the lock file it was written for. `zpkb sources` and
+`zpkb factory --source-dir` exit 2 when the lock's bytes no longer hash to it,
+or when the line is missing: the digests may describe other pins.
+
+Fix: regenerate both with `zpkb lock -sources -o <lock>`. A lock written
+without `-sources` removes the old sidecar.
+
+## LOCK-TAG-MISMATCH
+
+`zpkb factory` refuses a pin whose lock tag does not derive to the pinned
+version under the recipe's own `versions:` rules: the tag with each `strip:`
+pattern removed, a dashed CalVer rewritten to dotted form and a leading `v`
+dropped must equal the version. A recipe with several `versions:` blocks is
+judged the way the resolver judges it: the `strip:` rules of every block apply.
+The message names the project, the version and the tag.
+
+Every exact pin of the run is checked up front, before anything builds: the run
+exits 2 with this code. A mismatch that still surfaces later, from a recipe's
+plan, exits 1 at the end of the run (as does `PASS2-PIN-WITHOUT-TAG`), so a
+bootstrap pass never goes green on a wrong pin.
+
+The lock's spec hash covers the recipe and the version but not the tag, so a
+tag edited by hand, or left over from another version, would otherwise be
+fetched for whatever version the lock names. A recipe that lists GitHub release
+display names (`github: owner/repo/releases`) has no tag derivable from the
+version offline and is not checked.
+
+The up-front check refuses two further cases with the same code and exit 2:
+
+- a project that this platform would skip is still judged, because a wrong tag
+  is a wrong lock whichever platform builds it; and
+- a recipe whose `strip:` rule does not compile as a pattern, the message
+  saying "reading the recipe's strip rules".
+
+A lock pin with no tag (an older lock) or recorded for another version than the
+run's exact pin is not judged here: the first is `PASS2-PIN-WITHOUT-TAG`'s
+business on a registry-only run, the second is left to the plan.
+
+Fix: regenerate the lock, or correct the tag.

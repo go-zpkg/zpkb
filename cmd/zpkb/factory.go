@@ -21,9 +21,11 @@ import (
 	"github.com/go-zpkg/zpkb/artifactpkg"
 	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/config"
+	"github.com/go-zpkg/zpkb/fetch"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/overrides"
 	"github.com/go-zpkg/zpkb/pantry"
+	"github.com/go-zpkg/zpkb/sourcelock"
 	"github.com/go-zpkg/zpkb/target"
 	"github.com/go-zpkg/zpkb/versions"
 )
@@ -157,6 +159,8 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		"build exactly the versions a `bk lock` file pins, every pin and not just its roots. "+
 			"Takes precedence over --recipes and --recipes-file: a lock is the whole set")
 	recipes := fs.String("recipes", envOr("RECIPES", ""), `space-separated projects to build (default: --recipes-file). A word may carry its own version constraint after "@" — "cmake.org@=4.4.2" pins that project alone, which is what closing one index gap needs; --versions applies to every requested project at once`)
+	offline := fs.Bool("offline", envBool("OFFLINE"), "registry-only run: never list an upstream's versions. An exact pin takes the upstream tag the --lock recorded; a pin with no recorded tag is REFUSED (PASS2-PIN-WITHOUT-TAG), and so is any project of the run, requested or from the closure, with no exact pin (OFFLINE-UNPINNED), instead of falling back to the network; see docs/refusal-codes.md")
+	sourceDir := fs.String("source-dir", envOr("SOURCE_DIR", ""), "a source store laid out DIR/sha256/<hex>, filled by `zpkb sources`; needs --lock (its <lock>.sources names the digests). With --offline a source is read from it and NEVER downloaded, and one it lacks is REFUSED before any build starts (OFFLINE-SOURCE-MISSING); see docs/refusal-codes.md")
 	recipesFile := fs.String("recipes-file", "recipes.txt", "file listing one project per line (# comments allowed)")
 	noClosure := fs.Bool("no-closure", envBool("NO_CLOSURE"), "build ONLY the requested projects, not their dependency closure. For a repair run, where the dependencies are already published and rebuilding them at their newest upstream version starves the targets behind them")
 	pantryDir := fs.String("recipe-dir", envOr("RECIPE_DIR", "recipes"), "pantry checkout to build from")
@@ -424,6 +428,25 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 			pins[p] = c
 		}
 	}
+	lockTags, err := lockTagsOf(*lockFile)
+	if err != nil {
+		fmt.Fprintln(stderr, "factory:", err)
+		return 1
+	}
+	var srcLock *sourcelock.Lock
+	fetch.Local = nil
+	if *sourceDir != "" {
+		if *lockFile == "" {
+			fmt.Fprintln(stderr, "factory: --source-dir needs --lock: the digests it serves are recorded in <lock>.sources")
+			return 2
+		}
+		lk, err := installLocalSources(*lockFile, *sourceDir, *offline)
+		if err != nil {
+			fmt.Fprintln(stderr, "factory:", err)
+			return 2
+		}
+		srcLock = &lk
+	}
 
 	// The closure is what makes a first fill work: build a package's
 	// dependencies before it, so a consumer finds them in the registry too. It
@@ -449,6 +472,33 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		// want of one is still mirrored.
 		list = appendMissing(list, want)
 	}
+	if *offline && *mirrorFrom == "" {
+		if err := checkOfflineList(list, pins, lockTags); err != nil {
+			fmt.Fprintln(stderr, "factory:", err)
+			return 2
+		}
+		if srcLock != nil {
+			load := func(p string) (*pantry.Recipe, error) {
+				r, _, err := recipeLoader(logicalSet, *overlayDir, *pantryDir, p)
+				return r, err
+			}
+			derive := deriveSources(lockTags, load, osn, arch)
+			if err := checkOfflineSources(list, *srcLock, *sourceDir, derive); err != nil {
+				fmt.Fprintln(stderr, "factory:", err)
+				return 2
+			}
+		}
+	}
+	if *mirrorFrom == "" && len(lockTags) > 0 {
+		load := func(p string) (*pantry.Recipe, error) {
+			r, _, err := recipeLoader(logicalSet, *overlayDir, *pantryDir, p)
+			return r, err
+		}
+		if err := checkLockTagsMatch(list, pins, lockTags, load); err != nil {
+			fmt.Fprintln(stderr, "factory:", err)
+			return 2
+		}
+	}
 	fmt.Fprintf(stdout, "closure: %d project(s) for %s (from %d requested)\n", len(list), *platform, len(want))
 	if *bootstrap {
 		// Loud, and in the artefact's own log: these artifacts were driven by
@@ -465,6 +515,8 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 	runner.LibcMode = *libc
 	runner.Glibc = *glibc
 	runner.Bootstrap = *bootstrap
+	runner.RequireLockTag = *offline
+	runner.LockTags = lockTags
 	sovereignState, why := sovereignClaim(*libc, *bootstrap, sovereignRoot)
 	if *mirrorFrom != "" {
 		// A mirror compiles nothing, so what THIS machine measured about itself
@@ -630,6 +682,14 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "factory: %d failed, exiting 1 (--strict or --require-origin)\n", f.failed)
 		return 1
 	}
+	// ⛔ A WRONG LOCK PIN FAILS THE RUN, always. The pre-flight refuses it before
+	// anything builds; one that still surfaces here (a recipe the pre-flight could
+	// not load) must not read as green, because a bootstrap pass builds from the
+	// pins it was given.
+	if f.lockRefused {
+		fmt.Fprintln(stderr, "factory: a lock pin was refused (LOCK-TAG-MISMATCH or PASS2-PIN-WITHOUT-TAG), exiting 1")
+		return 1
+	}
 	// Otherwise per-recipe failures never fail the run: the pantry fills progressively.
 	return 0
 }
@@ -722,6 +782,7 @@ type factory struct {
 	testOnly bool
 
 	ok, skipped, failed int
+	lockRefused         bool // a plan was refused for its lock pin's tag
 	failures            bytes.Buffer
 	failuresDetail      bytes.Buffer
 	// tests holds one line per package tested, in all four states. Kept
@@ -807,6 +868,26 @@ func (f *factory) versionsFor(rec *pantry.Recipe, proj string, requested bool, m
 		if err != nil {
 			return nil, err
 		}
+		return []string{v}, nil
+	}
+	// An EXACT pin (`project@=X`, which is also what a lock expands to) names
+	// the version: there is nothing to choose, so nothing to list. Listing
+	// first and filtering after made a run that can reach only the registry
+	// fail on a pin it already held (seed pass 2z7: 44x "lookup ...
+	// connection refused", nothing built).
+	if v, ok := exactPin(f.constraintFor(proj)); ok {
+		// --pin-to-dependents still holds a pin that is not per-project
+		// (a global --versions "=X"): the refusal stays the one the listing
+		// path gives, below.
+		if f.pinToDependents {
+			if _, pinned := f.wantPer[proj]; !pinned {
+				if cs := f.demands[proj]; len(cs) > 0 && len(satisfyingAll([]string{v}, cs)) == 0 {
+					return nil, fmt.Errorf("no version satisfies every dependent: %s (%d candidate(s))",
+						strings.Join(cs, " and "), 1)
+				}
+			}
+		}
+		fmt.Fprintf(f.stdout, "versions %s: 1 to consider, pinned =%s (%s)\n", proj, v, f.platform)
 		return []string{v}, nil
 	}
 	vts, err := factoryList(rec.Versions)
@@ -943,6 +1024,9 @@ func (f *factory) buildOne(rec *pantry.Recipe, proj, ver string) {
 	plan, err := factoryPlan(f.runner, rec, proj, "="+ver, f.tgt)
 	if err != nil {
 		f.fail(proj, ver, "plan", err)
+		if isLockRefusal(err) {
+			f.lockRefused = true
+		}
 		return
 	}
 	buildTagged := buildTag(proj, plan.Version, f.glibc, plan.Concrete)
@@ -1240,6 +1324,21 @@ func (f *factory) matching(proj string, vers []string) []string {
 			proj, source, len(out), strings.Join(out, " "), "="+want)
 	}
 	return out
+}
+
+// exactPin returns X from a constraint of the exact form `=X`, where X is a
+// plain version (no range operator, space, comma or wildcard). Anything else
+// is a range and must be listed.
+func exactPin(c string) (string, bool) {
+	c = strings.TrimSpace(c)
+	v, found := strings.CutPrefix(c, "=")
+	if !found || v == "" {
+		return "", false
+	}
+	if artifact.ValidateExactVersion(v) != nil {
+		return "", false
+	}
+	return v, true
 }
 
 // isBareVersion reports whether s is a version with no operator — the form
@@ -1802,6 +1901,14 @@ func lessVersionDesc(a, b string) bool { return artifact.ParseVer(b).Satisfies("
 // is left out — `perl.org` is asked for `~5.42` and `~5.44`, which no single
 // perl can be, and those are two builds rather than a choice this can make.
 func (f *factory) newestSatisfying(rec *pantry.Recipe, proj string, cs []string) (string, error) {
+	// A dependent that pins the dependency exactly leaves one candidate, so no
+	// listing is needed -- provided that version meets every other demand too.
+	// If it does not, fall through: the listing path reports it by name.
+	for _, c := range cs {
+		if v, ok := exactPin(c); ok && len(satisfyingAll([]string{v}, cs)) == 1 {
+			return v, nil
+		}
+	}
 	vts, err := factoryList(rec.Versions)
 	if err != nil {
 		return "", err

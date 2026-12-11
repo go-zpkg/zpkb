@@ -210,7 +210,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 	rest := fs.Args()
 	if len(rest) == 0 {
-		fmt.Fprintln(stderr, "usage: zpkb [--platform p] <version|buildenv|origin|target|fixup|versions|build|test|publish|publish-stage|closure|lock|tools|tohcl|lint|vulnid|advisories|vulnfetch|attest|overrides|depgaps|builder|factory|source|reproduce|sign> [args]")
+		fmt.Fprintln(stderr, "usage: zpkb [--platform p] <version|buildenv|origin|target|fixup|versions|build|test|publish|publish-stage|closure|lock|tools|tohcl|lint|vulnid|advisories|vulnfetch|attest|overrides|depgaps|builder|stagecheck|factory|source|reproduce|sign> [args]")
 		return 2
 	}
 
@@ -281,6 +281,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runRunlog(rest[1:], stdout, stderr)
 	case "lock":
 		return runLock(rest[1:], stdout, stderr)
+	case "sources":
+		return runSourcesFill(rest[1:], stdout, stderr)
 	case "depgaps":
 		return runDepgaps(rest[1:], stdout, stderr)
 	case "depsplit":
@@ -319,6 +321,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runWeather(rest[1:], stdout, stderr)
 	case "builder":
 		return runBuilder(rest[1:], stdout, stderr)
+	case "stagecheck":
+		return runStageCheck(rest[1:], stdout, stderr)
 	case "factory":
 		return runFactory(rest[1:], stdout, stderr)
 	case "source":

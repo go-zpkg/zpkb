@@ -124,16 +124,28 @@ func Fetch(url, destDir string, stripComponents int) (string, error) {
 // download to a temp file, digest it, ask Pin, tell Mirror. Fetch and FetchFile
 // share it so a single file is held to exactly the controls an archive is.
 func fetchToTemp(url string) (path, digest string, err error) {
-	// Download to a temp file FIRST, resumably: a truncated stream cannot be
-	// recovered once the extractor has begun consuming it.
-	path, err = download(url)
-	if err != nil {
-		return "", "", err
+	// A source store the run was given is read BEFORE the network, and with
+	// Offline set it is the only place bytes may come from.
+	handled := false
+	if Local != nil {
+		path, digest, handled, err = Local.localToTemp(url)
+		if err != nil {
+			return "", "", err
+		}
 	}
-	digest, err = sha256File(path)
-	if err != nil {
-		osRemove(path)
-		return "", "", fmt.Errorf("fetch: digest %s: %w", url, err)
+	if !handled {
+		// Download to a temp file FIRST, resumably: a truncated stream cannot be
+		// recovered once the extractor has begun consuming it.
+		path, digest, err = Download(url)
+		if err != nil {
+			return "", "", err
+		}
+		if Local != nil {
+			if err := Local.checkDownloaded(url, digest); err != nil {
+				osRemove(path)
+				return "", "", err
+			}
+		}
 	}
 	// Asked before the mirror is told, so a mismatch refuses the bytes rather
 	// than recording them as the new truth.
@@ -287,7 +299,16 @@ func ExtractTarGzFile(src, destDir string, strip int) error {
 // hash it landed on. A tag is a moving target — it can be deleted and re-cut at
 // different content, and nothing in a clone says it was — so the commit is the
 // only thing about a git source worth attesting.
+//
+// UNDER AN OFFLINE SOURCE STORE IT NEVER CLONES: a checkout has no archive
+// digest, so nothing a lock recorded can vouch for it, and a candidate list
+// that tries git first would otherwise reach the network (and build an
+// unverified tree) beside a store that holds the verified archive. The refusal
+// is ErrOfflineSourceMissing, so the runner falls through to the next candidate.
 func FetchGit(repoURL, ref, destDir string) (string, error) {
+	if OfflineActive() {
+		return "", fmt.Errorf("%w: %s is a git checkout, which has no archive digest and is never cloned by an offline run", ErrOfflineSourceMissing, repoURL)
+	}
 	// pkgx marks a git distributable with a "git+" URL prefix (e.g.
 	// git+https://github.com/o/r); strip it to the plain transport scheme that
 	// go-git (and git) actually speak.
