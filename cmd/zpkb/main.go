@@ -281,6 +281,8 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return runRunlog(rest[1:], stdout, stderr)
 	case "lock":
 		return runLock(rest[1:], stdout, stderr)
+	case "sources":
+		return runSourcesFill(rest[1:], stdout, stderr)
 	case "depgaps":
 		return runDepgaps(rest[1:], stdout, stderr)
 	case "depsplit":

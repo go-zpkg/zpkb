@@ -71,7 +71,10 @@ type Runner struct {
 	// FetchSHA reads the checksum a recipe's `sha:` URL declares for an archive.
 	// Nil disables verification — what a test that does not care about it wants;
 	// the real runner always sets it.
-	FetchSHA      func(shaURL, archiveName string) (string, error)
+	FetchSHA func(shaURL, archiveName string) (string, error)
+	// Offline is set for a run that must not touch the network: a `sha:`
+	// checksum URL is then not fetched (see verifyChecksum).
+	Offline       bool
 	Touch         func(dir string) error
 	Run           func(scriptPath string, env []string) error
 	FixUp         func(fixup.Options) error
@@ -1169,6 +1172,13 @@ func (r *Runner) verifyChecksum(src source, got string) error {
 		logf("source digest matches the recipe's pin")
 	}
 	if src.sha == "" || src.git || r.FetchSHA == nil {
+		return nil
+	}
+	if r.Offline {
+		// An offline run never reaches the network, and the `sha:` file lives
+		// there. The bytes it holds were checked against that file when the
+		// lock was written (`zpkb lock -sources`) and again against the lock.
+		logf("offline: not fetching %s", src.sha)
 		return nil
 	}
 	want, err := r.FetchSHA(src.sha, src.url)

@@ -11,6 +11,7 @@ import (
 	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/recipefile"
+	"github.com/go-zpkg/zpkb/sourcelock"
 	"github.com/go-zpkg/zpkb/target"
 )
 
@@ -59,7 +60,12 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("o", "", "write here instead of stdout")
 	check := fs.String("check", "", "re-resolve an existing lock and report what moved, instead of writing one")
 	runnable := fs.Bool("runnable", false, "pin the newest version PUBLISHED for -platform, so `zpkx --lock` can run the file, instead of the newest the recipes can build")
+	withSources := fs.Bool("sources", false, "also write <-o>.sources: the sha256 of every source archive each pin fetches, so `zpkb sources` can fill a store an offline run reads")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *withSources && (*out == "" || *check != "") {
+		fmt.Fprintln(stderr, "lock: -sources writes a file beside the lock, so it needs -o and cannot be combined with --check")
 		return 2
 	}
 	// --check takes its roots, its platform and the revisions it expects FROM
@@ -162,6 +168,27 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 	bad, failedLookups := unpublishedPins(pins, osn, arch)
 	reportUnpublished(stderr, pins, bad, failedLookups, *platform, lockModeOf(*runnable), len(unresolved))
 	if *out != "" {
+		// The sidecar is bound to the lock bytes (its `lock` line), so it is
+		// computed first and written first: a crash between the two writes
+		// leaves a sidecar whose binding fails, never a lock with an old,
+		// unrelated sidecar beside it. Without -sources an old sidecar is
+		// removed, for the same reason.
+		if *withSources {
+			sl, err := lockSources(lset, *overlayDir, *pantryDir, osn, arch, pins)
+			if err != nil {
+				fmt.Fprintln(stderr, "lock:", err)
+				return 1
+			}
+			sl.LockSHA256 = sourcelock.DigestOf([]byte(b.String()))
+			if err := osWriteFile(sourcelock.Path(*out), sl.Render(), 0o644); err != nil {
+				fmt.Fprintln(stderr, "lock:", err)
+				return 1
+			}
+			fmt.Fprintf(stderr, "lock: %d source digest(s) → %s\n", len(sl.Sources), sourcelock.Path(*out))
+		} else if err := osRemove(sourcelock.Path(*out)); err != nil && !os.IsNotExist(err) {
+			fmt.Fprintln(stderr, "lock:", err)
+			return 1
+		}
 		if err := osWriteFile(*out, []byte(b.String()), 0o644); err != nil {
 			fmt.Fprintln(stderr, "lock:", err)
 			return 1
@@ -183,6 +210,7 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 var (
 	lockNow     = time.Now
 	osWriteFile = os.WriteFile
+	osRemove    = os.Remove
 	// recipeLoader is a seam: a project the closure walked but whose recipe
 	// the per-project read cannot get is a HOLE in the lock, and the branch
 	// that names it is not reachable with a real pantry.

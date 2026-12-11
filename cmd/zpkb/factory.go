@@ -21,9 +21,11 @@ import (
 	"github.com/go-zpkg/zpkb/artifactpkg"
 	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/config"
+	"github.com/go-zpkg/zpkb/fetch"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/overrides"
 	"github.com/go-zpkg/zpkb/pantry"
+	"github.com/go-zpkg/zpkb/sourcelock"
 	"github.com/go-zpkg/zpkb/target"
 	"github.com/go-zpkg/zpkb/versions"
 )
@@ -158,6 +160,7 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 			"Takes precedence over --recipes and --recipes-file: a lock is the whole set")
 	recipes := fs.String("recipes", envOr("RECIPES", ""), `space-separated projects to build (default: --recipes-file). A word may carry its own version constraint after "@" — "cmake.org@=4.4.2" pins that project alone, which is what closing one index gap needs; --versions applies to every requested project at once`)
 	offline := fs.Bool("offline", envBool("OFFLINE"), "registry-only run: never list an upstream's versions. An exact pin takes the upstream tag the --lock recorded; a pin with no recorded tag is REFUSED (PASS2-PIN-WITHOUT-TAG), and so is any project of the run, requested or from the closure, with no exact pin (OFFLINE-UNPINNED), instead of falling back to the network; see docs/refusal-codes.md")
+	sourceDir := fs.String("source-dir", envOr("SOURCE_DIR", ""), "a source store laid out DIR/sha256/<hex>, filled by `zpkb sources`; needs --lock (its <lock>.sources names the digests). With --offline a source is read from it and NEVER downloaded, and one it lacks is REFUSED before any build starts (OFFLINE-SOURCE-MISSING); see docs/refusal-codes.md")
 	recipesFile := fs.String("recipes-file", "recipes.txt", "file listing one project per line (# comments allowed)")
 	noClosure := fs.Bool("no-closure", envBool("NO_CLOSURE"), "build ONLY the requested projects, not their dependency closure. For a repair run, where the dependencies are already published and rebuilding them at their newest upstream version starves the targets behind them")
 	pantryDir := fs.String("recipe-dir", envOr("RECIPE_DIR", "recipes"), "pantry checkout to build from")
@@ -430,6 +433,20 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "factory:", err)
 		return 1
 	}
+	var srcLock *sourcelock.Lock
+	fetch.Local = nil
+	if *sourceDir != "" {
+		if *lockFile == "" {
+			fmt.Fprintln(stderr, "factory: --source-dir needs --lock: the digests it serves are recorded in <lock>.sources")
+			return 2
+		}
+		lk, err := installLocalSources(*lockFile, *sourceDir, *offline)
+		if err != nil {
+			fmt.Fprintln(stderr, "factory:", err)
+			return 2
+		}
+		srcLock = &lk
+	}
 
 	// The closure is what makes a first fill work: build a package's
 	// dependencies before it, so a consumer finds them in the registry too. It
@@ -459,6 +476,17 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		if err := checkOfflineList(list, pins, lockTags); err != nil {
 			fmt.Fprintln(stderr, "factory:", err)
 			return 2
+		}
+		if srcLock != nil {
+			load := func(p string) (*pantry.Recipe, error) {
+				r, _, err := recipeLoader(logicalSet, *overlayDir, *pantryDir, p)
+				return r, err
+			}
+			derive := deriveSources(lockTags, load, osn, arch)
+			if err := checkOfflineSources(list, *srcLock, *sourceDir, derive); err != nil {
+				fmt.Fprintln(stderr, "factory:", err)
+				return 2
+			}
 		}
 	}
 	if *mirrorFrom == "" && len(lockTags) > 0 {
