@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"net/url"
+	"strings"
+)
 
 // ⛔⛔ THE PURL TYPE IS `generic`, AND `pkgx` WAS A NAMESPACE NOBODY OWNS.
 //
@@ -41,12 +44,49 @@ const purlPrefix = "pkg:" + purlType + "/"
 // purlFor renders the identity of one project at one version.
 //
 // A project name is a path (`gnu.org/bash`), which the purl specification
-// allows: everything before the last segment is the namespace. It is passed
-// through rather than escaped per-segment because that is what the four call
-// sites did before this function existed, and changing the encoding and the
-// type in one commit would make a verifier's disagreement unattributable.
+// allows: everything before the last segment is the namespace.
+//
+// ⛔ EVERY SEGMENT AND THE VERSION ARE PERCENT-ENCODED (ECMA-427 §5.4,
+// §5.6.3-5.6.5: "a version shall be a percent-encoded string"; the separators
+// '@' '?' '#' '/' are unencoded only when they ARE separators). Without it a
+// version holding "@", "?" or "#" reads back as another name and version. The
+// slashes of the project stay: they are the namespace separators. A name
+// made of letters, digits and "._-~:" is spelled exactly as before; a "+"
+// (a project may hold one) is now "%2B", and cutPurl reads both spellings.
 func purlFor(project, version string) string {
-	return purlPrefix + project + "@" + version
+	segs := strings.Split(project, "/")
+	for i, s := range segs {
+		segs[i] = purlEscape(s)
+	}
+	return purlPrefix + strings.Join(segs, "/") + "@" + purlEscape(version)
+}
+
+// purlEscape percent-encodes every byte but the RFC 3986 unreserved set and
+// ':' (§5.4: the colon is never encoded).
+func purlEscape(s string) string {
+	const hex = "0123456789ABCDEF"
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' ||
+			c == '-' || c == '.' || c == '_' || c == '~' || c == ':' {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hex[c>>4])
+		b.WriteByte(hex[c&15])
+	}
+	return b.String()
+}
+
+// purlUnescape undoes purlEscape. A purl minted before the encoding existed
+// may hold a bare "%" that is not an escape; it is kept as it was written.
+func purlUnescape(s string) string {
+	if u, err := url.PathUnescape(s); err == nil {
+		return u
+	}
+	return s
 }
 
 // cutPurl splits a purl this command may READ into its project and version,
@@ -71,5 +111,5 @@ func cutPurl(uri string) (project, version string, ok bool) {
 	if i <= 0 || i == len(rest)-1 {
 		return "", "", false
 	}
-	return rest[:i], rest[i+1:], true
+	return purlUnescape(rest[:i]), purlUnescape(rest[i+1:]), true
 }

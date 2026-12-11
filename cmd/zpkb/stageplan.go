@@ -224,11 +224,16 @@ func (s *stageSeed) validate() error {
 
 var (
 	reStageProject = regexp.MustCompile(`^[a-z0-9][a-z0-9._+/-]*$`)
-	reStageVersion = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+~-]*$`)
-	reStageGlibc   = regexp.MustCompile(`^[0-9][0-9.]*$`)
-	reStageOS      = regexp.MustCompile(`^[a-z0-9]+$`)
-	reStageArch    = regexp.MustCompile(`^[a-z0-9_-]+$`)
-	reStageHex     = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	// The version is the head of the OCI tag, so it takes the tag grammar's
+	// characters: "+" and "~" are not in it (distribution-spec, "Pulling
+	// manifests") and a registry would refuse the push, late.
+	reStageVersion = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9._-]*$`)
+	// reOCITag is the whole tag grammar, length included.
+	reOCITag     = regexp.MustCompile(`^[a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}$`)
+	reStageGlibc = regexp.MustCompile(`^[0-9][0-9.]*$`)
+	reStageOS    = regexp.MustCompile(`^[a-z0-9]+$`)
+	reStageArch  = regexp.MustCompile(`^[a-z0-9_-]+$`)
+	reStageHex   = regexp.MustCompile(`^[0-9a-f]{64}$`)
 )
 
 func cleanStageString(what, s string, max int) error {
@@ -371,6 +376,11 @@ func (e stageEntry) validate(plan *stagePlan) error {
 	}
 	if want := buildTag(e.Project, e.Version, e.Glibc, c); e.Tag != want {
 		return fmt.Errorf("%s: tag %q is not the one its spec and glibc give (%q)", label, e.Tag, want)
+	}
+	// The tag is version + glibc flavour + variant hash: each part is bounded,
+	// their sum is not, so the whole is checked against the registry's grammar.
+	if !reOCITag.MatchString(e.Tag) {
+		return fmt.Errorf("%s: tag %q is not a valid OCI tag", label, e.Tag)
 	}
 	if err := e.Source.validate(label+" source", false); err != nil {
 		return err

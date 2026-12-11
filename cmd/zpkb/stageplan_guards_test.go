@@ -75,6 +75,15 @@ func TestStagePlanParserHoldsEveryBoundFromBothSides(t *testing.T) {
 		{"version that starts with a dash", guardPlan(bad("a.org", "-1")), "bad version"},
 		{"dotdot in a version", guardPlan(bad("a.org", "1..0")), "bad version"},
 		{"single dots in a version", guardPlan(bad("a.org", "1.0.1")), ""},
+		{"plus in a version", guardPlan(bad("a.org", "1.2+build")), "bad version"},
+		{"tilde in a version", guardPlan(bad("a.org", "1.2~rc1")), "bad version"},
+		{"underscore first in a version", guardPlan(bad("a.org", "_1.0")), ""},
+		{"version at the tag's length limit", guardPlan(bad("a.org", long(128))), ""},
+		{"tag one past the grammar's length", with(func(e *stageEntry) {
+			e.Version = long(125)
+			e.Glibc = "2.31"
+			e.Tag = buildTag(e.Project, e.Version, e.Glibc, artifact.Concrete{})
+		}), "not a valid OCI tag"},
 		{"glibc that is not a number", with(func(e *stageEntry) { e.Glibc = "x" }), "bad glibc"},
 		{"os with a space", with(func(e *stageEntry) { e.OS = "li nux" }), "bad os"},
 		{"arch with a space", with(func(e *stageEntry) { e.Arch = "x 86" }), "bad arch"},
