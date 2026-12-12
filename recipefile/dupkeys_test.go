@@ -31,7 +31,12 @@ func wantRepeated(t *testing.T, err error) {
 func TestLoadOverriddenRefusesARepeatedKey(t *testing.T) {
 	pantry := t.TempDir()
 	writeRecipe(t, pantry, "x.org", "package.hcl", dupHCL)
-	_, err := LoadOverridden(nil, pantry, "x.org")
+	set := setFrom(t, `
+project = "x.org"
+why     = "w"
+edits   = [{ path = "provides", set = ["bin/x"] }]
+`)
+	_, err := LoadOverridden(set, pantry, "x.org")
 	wantRepeated(t, err)
 }
 
