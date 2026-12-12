@@ -80,13 +80,16 @@ func purlEscape(s string) string {
 	return b.String()
 }
 
-// purlUnescape undoes purlEscape. A purl minted before the encoding existed
-// may hold a bare "%" that is not an escape; it is kept as it was written.
-func purlUnescape(s string) string {
+// purlUnescape undoes purlEscape. ⛔ A malformed escape is a REFUSAL, not a
+// partial read: ECMA-427 §5.4 allows "%" only as the start of an escape, so a
+// string holding a bare one is not a purl, and half-decoding it ("100%%41" with
+// "%41" left as it is) would answer with a name nobody wrote. No purl this
+// command ever minted holds one: the old patterns excluded "%".
+func purlUnescape(s string) (string, bool) {
 	if u, err := url.PathUnescape(s); err == nil {
-		return u
+		return u, true
 	}
-	return s
+	return "", false
 }
 
 // cutPurl splits a purl this command may READ into its project and version,
@@ -111,5 +114,16 @@ func cutPurl(uri string) (project, version string, ok bool) {
 	if i <= 0 || i == len(rest)-1 {
 		return "", "", false
 	}
-	return purlUnescape(rest[:i]), purlUnescape(rest[i+1:]), true
+	project, ok1 := purlUnescape(rest[:i])
+	version, ok2 := purlUnescape(rest[i+1:])
+	if !ok1 || !ok2 {
+		return "", "", false
+	}
+	// §5.6.3: a namespace segment, and the name, shall not be empty.
+	for _, s := range strings.Split(rest[:i], "/") {
+		if s == "" {
+			return "", "", false
+		}
+	}
+	return project, version, true
 }

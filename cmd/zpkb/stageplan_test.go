@@ -400,8 +400,6 @@ func TestParseStagePlanBounds(t *testing.T) {
 	}
 }
 
-// FuzzParseStagePlan: whatever bytes arrive, a plan that is ACCEPTED has only
-// clean relative files, hex digests and tags its own spec gives.
 // validOCITag is the distribution-spec grammar
 // [a-zA-Z0-9_][a-zA-Z0-9._-]{0,127}, written out by hand so the fuzz oracle
 // does not share the parser's regexp.
@@ -419,6 +417,8 @@ func validOCITag(s string) bool {
 	return true
 }
 
+// FuzzParseStagePlan: whatever bytes arrive, a plan that is ACCEPTED has only
+// clean relative files, hex digests and tags its own spec gives.
 func FuzzParseStagePlan(f *testing.F) {
 	f.Add([]byte(`{"schema":1,"dist":"oci://x/y","platform":"linux/x86-64","builder":"b","time":0,"artifacts":[{"project":"a.org","version":"1.2+b","tag":"1.2+b","os":"linux","arch":"x86-64","file":"a.org/v1.tar.gz","sha256":"` + strings.Repeat("0", 64) + `","size":1,"glibc":"","spec":"","source":{"uri":"","sha256":"","commit":""},"build_env":[],"bootstrap":""}]}`))
 	f.Add([]byte(`{"schema":1,"dist":"oci://x/y","platform":"linux/x86-64","builder":"b","time":0,"artifacts":[]}`))
@@ -433,6 +433,9 @@ func FuzzParseStagePlan(f *testing.F) {
 		for _, e := range p.Artifacts {
 			if strings.Contains(e.Version, "..") || strings.Contains(e.Project, "..") {
 				t.Fatalf("accepted a parent reference in %q %q", e.Project, e.Version)
+			}
+			if strings.HasPrefix(e.Project, "/") || strings.HasSuffix(e.Project, "/") || strings.Contains(e.Project, "//") {
+				t.Fatalf("accepted a project with an empty segment: %q", e.Project)
 			}
 			if !validOCITag(e.Tag) || !validOCITag(e.Version) {
 				t.Fatalf("accepted version %q, tag %q: not an OCI tag", e.Version, e.Tag)

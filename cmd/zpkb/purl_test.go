@@ -22,7 +22,6 @@ func TestPurlRoundTripsWhateverTheVersionHolds(t *testing.T) {
 		{"gnu.org/bash", "a b"},
 		{"gnu.org/bash", "é"},
 		{"x@y/z?q#r", "1.0"},
-		{"a//b", "1.0"},
 	} {
 		uri := purlFor(c.project, c.version)
 		p, v, ok := cutPurl(uri)
@@ -48,16 +47,43 @@ func TestPurlSpellingOfOrdinaryNamesIsUnchanged(t *testing.T) {
 	}
 }
 
-// A purl minted before the encoding, holding a bare "+" or "%", still reads.
+// A purl minted before the encoding, holding a bare "+", still reads.
 func TestPurlMintedBeforeTheEncodingStillReads(t *testing.T) {
 	for _, c := range []struct{ uri, project, version string }{
 		{"pkg:generic/gnu.org/bash@1.2+b", "gnu.org/bash", "1.2+b"},
-		{"pkg:generic/gnu.org/bash@100%", "gnu.org/bash", "100%"},
 		{"pkg:pkgx/x@1@2", "x@1", "2"},
 	} {
 		p, v, ok := cutPurl(c.uri)
 		if !ok || p != c.project || v != c.version {
 			t.Errorf("cutPurl(%q) = %q @ %q (ok=%v)", c.uri, p, v, ok)
+		}
+	}
+}
+
+// ⛔ A malformed escape refuses the whole purl (ECMA-427 §5.4: "%" only starts
+// an escape); it is not half-decoded. "100%%41" used to come back with "%41"
+// left undecoded because the "%" before it failed.
+func TestPurlWithAMalformedEscapeIsRefused(t *testing.T) {
+	for _, uri := range []string{
+		"pkg:generic/gnu.org/bash@100%",
+		"pkg:generic/gnu.org/bash@100%%41",
+		"pkg:generic/gnu.org/bash@1%zz",
+		"pkg:generic/gnu.org/ba%sh@1.0",
+		"pkg:generic/gnu.org/bash@1%4",
+	} {
+		if p, v, ok := cutPurl(uri); ok {
+			t.Errorf("cutPurl(%q) = %q @ %q, want a refusal", uri, p, v)
+		}
+	}
+}
+
+// ⛔ An empty namespace or name segment is not a purl (ECMA-427 §5.6.3), so the
+// read refuses it too, and a project the plan parser lets through is never one.
+func TestPurlWithAnEmptySegmentIsRefused(t *testing.T) {
+	for _, project := range []string{"a//b", "a/", "/a", "a/b//"} {
+		uri := purlFor(project, "1.0")
+		if p, v, ok := cutPurl(uri); ok {
+			t.Errorf("cutPurl(%q) = %q @ %q, want a refusal", uri, p, v)
 		}
 	}
 }
