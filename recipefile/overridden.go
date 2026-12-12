@@ -9,6 +9,7 @@ import (
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/pantry"
+	"github.com/go-zpkg/zpkb/pantry/hcl"
 	"gopkg.in/yaml.v3"
 )
 
@@ -68,7 +69,7 @@ func overridden(set *logical.Set, project string, b []byte, name string) (*pantr
 		// Through artifact, the same converter the client uses: a second reading
 		// of one format is two opinions about what a recipe means.
 		var err error
-		if y, err = artifact.HCLToYAML(b, name); err != nil {
+		if y, err = hcl.ToYAML(b, name); err != nil {
 			return nil, nil, err
 		}
 	}
@@ -239,7 +240,7 @@ func sideDoc(dir, project string) (map[string]any, bool, error) {
 		}
 		y := b
 		if filepath.Ext(n) == ".hcl" {
-			if y, err = artifact.HCLToYAML(b, n); err != nil {
+			if y, err = hcl.ToYAML(b, n); err != nil {
 				return nil, false, fmt.Errorf("%s/%s: %w", project, n, err)
 			}
 		}

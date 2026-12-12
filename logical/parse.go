@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/go-zpkg/artifact"
+	"github.com/go-zpkg/zpkb/pantry/hcl"
 )
 
 // Override is one project's logical change, as a file states it.
@@ -47,7 +47,7 @@ type Override struct {
 // they disagreed an override would mean one thing to the checker and another
 // to the builder.
 func Parse(src []byte, filename string) (*Override, error) {
-	doc, err := artifact.HCLToMap(src, filename)
+	doc, err := hcl.ToMap(src, filename)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", filename, err)
 	}
