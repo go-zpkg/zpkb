@@ -223,7 +223,9 @@ func (s *stageSeed) validate() error {
 }
 
 var (
-	reStageProject = regexp.MustCompile(`^[a-z0-9][a-z0-9._+/-]*$`)
+	// A project is a path; no segment is empty ("a//b", "a/"), which the purl
+	// specification (ECMA-427 §5.6.3) does not allow either.
+	reStageProject = regexp.MustCompile(`^[a-z0-9][a-z0-9._+-]*(/[a-z0-9._+-]+)*$`)
 	// The version is the head of the OCI tag, so it takes the tag grammar's
 	// characters: "+" and "~" are not in it (distribution-spec, "Pulling
 	// manifests") and a registry would refuse the push, late.
