@@ -77,6 +77,26 @@ func TestPurlWithAMalformedEscapeIsRefused(t *testing.T) {
 	}
 }
 
+// ⛔ The segment rules apply to the DECODED segment (ECMA-427 §5.6.3: "shall
+// not contain any slash", "shall not be empty"): `a%2F` is "a/", `%2F` is "/".
+func TestPurlSegmentIsJudgedAfterDecoding(t *testing.T) {
+	for _, uri := range []string{
+		"pkg:generic/a%2F@1",
+		"pkg:generic/a%2f@1",
+		"pkg:generic/a/%2Fb@1",
+		"pkg:generic/%2F@1",
+		"pkg:generic/a%2Fb@1",
+	} {
+		if p, v, ok := cutPurl(uri); ok {
+			t.Errorf("cutPurl(%q) = %q @ %q, want a refusal", uri, p, v)
+		}
+	}
+	// A decoded segment that is not a separator still reads.
+	if p, v, ok := cutPurl("pkg:generic/gnu.org/c%2B%2B@1"); !ok || p != "gnu.org/c++" || v != "1" {
+		t.Errorf("cutPurl = %q @ %q ok=%v", p, v, ok)
+	}
+}
+
 // ⛔ An empty namespace or name segment is not a purl (ECMA-427 §5.6.3), so the
 // read refuses it too, and a project the plan parser lets through is never one.
 func TestPurlWithAnEmptySegmentIsRefused(t *testing.T) {
