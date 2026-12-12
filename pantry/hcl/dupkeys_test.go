@@ -52,6 +52,18 @@ func TestDuplicateKeyErrorNamesKeyAndLines(t *testing.T) {
 	}
 }
 
+// A file that does not parse is the reader's to refuse: DuplicateKeys says
+// nothing about it, even when a repeat sits in the part that did parse.
+func TestDuplicateKeysLeavesAParseErrorToTheReader(t *testing.T) {
+	src := []byte("a = { k = 1, k = 2 }\nb = {{{\n")
+	if err := DuplicateKeys(src, "p.hcl"); err != nil {
+		t.Errorf("DuplicateKeys = %v, want nil for a file that does not parse", err)
+	}
+	if _, err := ToMap(src, "p.hcl"); err == nil || strings.Contains(err.Error(), "more than once") {
+		t.Errorf("ToMap err = %v, want the reader's own parse error", err)
+	}
+}
+
 // Distinct keys, a key repeated in two DIFFERENT objects, a computed key and a
 // file that does not parse are all left to the reader.
 func TestDistinctObjectKeysAreAccepted(t *testing.T) {

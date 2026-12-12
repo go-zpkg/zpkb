@@ -38,22 +38,8 @@ func DuplicateKeys(src []byte, filename string) error {
 	}
 	var dups []string
 	_ = hclsyntax.VisitAll(f.Body.(*hclsyntax.Body), func(n hclsyntax.Node) hcllib.Diagnostics {
-		obj, ok := n.(*hclsyntax.ObjectConsExpr)
-		if !ok {
-			return nil
-		}
-		seen := map[string]hcllib.Range{}
-		for _, it := range obj.Items {
-			k, ok := constantKey(it.KeyExpr)
-			if !ok {
-				continue
-			}
-			if first, dup := seen[k]; dup {
-				dups = append(dups, fmt.Sprintf("%q at %s:%d (first at line %d)",
-					k, filename, it.KeyExpr.Range().Start.Line, first.Start.Line))
-				continue
-			}
-			seen[k] = it.KeyExpr.Range()
+		if obj, ok := n.(*hclsyntax.ObjectConsExpr); ok {
+			dups = append(dups, repeatedKeys(obj, filename)...)
 		}
 		return nil
 	})
@@ -65,13 +51,32 @@ func DuplicateKeys(src []byte, filename string) error {
 		filename, strings.Join(dups, "; "))
 }
 
+// repeatedKeys lists the constant keys one object states more than once.
+func repeatedKeys(obj *hclsyntax.ObjectConsExpr, filename string) []string {
+	var out []string
+	seen := map[string]hcllib.Range{}
+	for _, it := range obj.Items {
+		k, ok := constantKey(it.KeyExpr)
+		if !ok {
+			continue
+		}
+		if first, dup := seen[k]; dup {
+			out = append(out, fmt.Sprintf("%q at %s:%d (first at line %d)",
+				k, filename, it.KeyExpr.Range().Start.Line, first.Start.Line))
+			continue
+		}
+		seen[k] = it.KeyExpr.Range()
+	}
+	return out
+}
+
 // constantKey reads the key of an object item when it needs no variable.
 func constantKey(e hclsyntax.Expression) (string, bool) {
 	v, diags := e.Value(nil)
-	if diags.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
-		return "", false
+	if !diags.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
+		return v.AsString(), true
 	}
-	return v.AsString(), true
+	return "", false
 }
 
 // ToYAML is artifact.HCLToYAML behind the duplicate-key refusal: every reader
