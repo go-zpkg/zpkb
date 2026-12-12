@@ -38,9 +38,11 @@ func DuplicateKeys(src []byte, filename string) error {
 	}
 	var dups []string
 	_ = hclsyntax.VisitAll(f.Body.(*hclsyntax.Body), func(n hclsyntax.Node) hcllib.Diagnostics {
-		if obj, ok := n.(*hclsyntax.ObjectConsExpr); ok {
-			dups = append(dups, repeatedKeys(obj, filename)...)
+		obj, ok := n.(*hclsyntax.ObjectConsExpr)
+		if !ok {
+			return nil
 		}
+		dups = append(dups, repeatedKeys(obj, filename)...)
 		return nil
 	})
 	if len(dups) == 0 {
@@ -73,10 +75,10 @@ func repeatedKeys(obj *hclsyntax.ObjectConsExpr, filename string) []string {
 // constantKey reads the key of an object item when it needs no variable.
 func constantKey(e hclsyntax.Expression) (string, bool) {
 	v, diags := e.Value(nil)
-	if !diags.HasErrors() && v.IsKnown() && !v.IsNull() && v.Type() == cty.String {
-		return v.AsString(), true
+	if diags.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
+		return "", false
 	}
-	return "", false
+	return v.AsString(), true
 }
 
 // ToYAML is artifact.HCLToYAML behind the duplicate-key refusal: every reader
