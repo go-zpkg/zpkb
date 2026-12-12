@@ -114,16 +114,22 @@ func cutPurl(uri string) (project, version string, ok bool) {
 	if i <= 0 || i == len(rest)-1 {
 		return "", "", false
 	}
-	project, ok1 := purlUnescape(rest[:i])
 	version, ok2 := purlUnescape(rest[i+1:])
-	if !ok1 || !ok2 {
+	if !ok2 {
 		return "", "", false
 	}
-	// §5.6.3: a namespace segment, and the name, shall not be empty.
-	for _, s := range strings.Split(rest[:i], "/") {
-		if s == "" {
+	// ⛔ SEGMENTS ARE JUDGED AFTER DECODING. §5.6.3: a namespace segment,
+	// percent-decoded, "shall not be empty" and "shall not contain any slash":
+	// `a%2F` is the segment "a/", which a check on the raw text lets through and
+	// which would read back as a project the plan parser refuses. The name is
+	// held to the same rule: a project is a path of such segments.
+	segs := strings.Split(rest[:i], "/")
+	for k, s := range segs {
+		d, ok := purlUnescape(s)
+		if !ok || d == "" || strings.Contains(d, "/") {
 			return "", "", false
 		}
+		segs[k] = d
 	}
-	return project, version, true
+	return strings.Join(segs, "/"), version, true
 }
