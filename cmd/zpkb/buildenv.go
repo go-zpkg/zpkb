@@ -67,6 +67,9 @@ func envAttestedBy(refs []artifact.Referrer) ([]attestedEnv, error) {
 		// this loop used to carry.
 		project, version, ok := cutPurl(d.URI)
 		if !ok {
+			if refusedPurl(d.URI) {
+				return nil, fmt.Errorf("provenance: dependency %q is a purl this command refuses to read", d.URI)
+			}
 			continue
 		}
 		out = append(out, attestedEnv{Project: project, Version: version})

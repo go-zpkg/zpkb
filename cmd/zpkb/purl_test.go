@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/go-zpkg/artifact"
 )
 
 // ⛔ A purl is read back as the name and version it was built from, whatever
@@ -77,8 +79,34 @@ func TestPurlWithAMalformedEscapeIsRefused(t *testing.T) {
 	}
 }
 
-// ⛔ The segment rules apply to the DECODED segment (ECMA-427 §5.6.3: "shall
-// not contain any slash", "shall not be empty"): `a%2F` is "a/", `%2F` is "/".
+// ⛔ A purl the reader refuses is a dependency dropped from the answer, so it
+// is an error, not a skipped entry; a non-purl URI (a source archive) is still
+// legitimately skipped.
+func TestRefusedPurlDependencyIsAnErrorNotASkip(t *testing.T) {
+	good := map[string]any{"uri": "pkg:generic/go.dev@1.27.2"}
+	for _, bad := range []string{"pkg:generic/a%2F@1", "pkg:pkgx/a//b@1", "pkg:generic/x@%zz"} {
+		b := map[string]any{"uri": bad, "digest": map[string]string{"sha256": "ab"}}
+		if _, err := envAttestedBy([]artifact.Referrer{provWith(good, b)}); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("envAttestedBy with %q: err = %v, want one naming it", bad, err)
+		}
+		raw := provWith(good, b).Blob
+		if _, err := parseSeedMaterials(raw); err == nil || !strings.Contains(err.Error(), bad) {
+			t.Errorf("parseSeedMaterials with %q: err = %v, want one naming it", bad, err)
+		}
+	}
+	src := map[string]any{"uri": "https://example.org/x-1.tar.gz", "digest": map[string]string{"sha256": "ab"}}
+	if env, err := envAttestedBy([]artifact.Referrer{provWith(good, src)}); err != nil || len(env) != 1 {
+		t.Errorf("a source URI must still be skipped: %v, %v", env, err)
+	}
+	if _, err := parseSeedMaterials(provWith(good, src).Blob); err != nil {
+		t.Errorf("a source URI must still be skipped: %v", err)
+	}
+}
+
+// ⛔ The segment rules apply to the DECODED segment (ECMA-427 §5.6.3 for a
+// namespace: "shall not contain any slash", "shall not be empty"): `a%2F` is
+// "a/", `%2F` is "/". §5.6.4 sets no slash rule for the name; holding it to the
+// same rule is this command's own policy, because a project is a path.
 func TestPurlSegmentIsJudgedAfterDecoding(t *testing.T) {
 	for _, uri := range []string{
 		"pkg:generic/a%2F@1",

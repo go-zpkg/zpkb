@@ -92,6 +92,18 @@ func purlUnescape(s string) (string, bool) {
 	return "", false
 }
 
+// refusedPurl reports whether uri is a purl (either spelling) that cutPurl
+// refuses. ⛔ A resolved dependency that is not a purl (a source archive URL)
+// is legitimately not read as one; a purl that is refused is a dependency that
+// would vanish from the answer, so the callers return it as an error.
+func refusedPurl(uri string) bool {
+	if !strings.HasPrefix(uri, purlPrefix) && !strings.HasPrefix(uri, legacyPurlPrefix) {
+		return false
+	}
+	_, _, ok := cutPurl(uri)
+	return !ok
+}
+
 // cutPurl splits a purl this command may READ into its project and version,
 // accepting the retired spelling as well as the current one.
 //
