@@ -68,6 +68,9 @@ func parseSeedMaterials(prov []byte) ([]seedMaterial, error) {
 	var out []seedMaterial
 	for _, d := range stmt.Predicate.BuildDefinition.ResolvedDependencies {
 		project, version, ok := cutPurl(d.URI)
+		if !ok && refusedPurl(d.URI) {
+			return nil, fmt.Errorf("provenance: dependency %q is a purl this command refuses to read", d.URI)
+		}
 		sum := strings.TrimPrefix(d.Digest["sha256"], "sha256:")
 		if !ok || sum == "" {
 			continue
