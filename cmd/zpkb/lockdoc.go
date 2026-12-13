@@ -230,9 +230,8 @@ func checkLock(want lockDoc, roots []string, pantryDir, overlayDir, overridesDir
 	// pick 26 and report drift against a lock that is exactly right — a report
 	// of movement that never happened, which is the one thing --check must not
 	// produce.
-	bare, rootPins := closureRoots(roots, warn)
-	expanded := expandSets(lset, overlayDir, pantryDir, bare, warn)
-	order, demands, read := closureOf(lset, overlayDir, pantryDir, tgt, expanded, warn)
+	walk := walkLock(lset, overlayDir, pantryDir, tgt, roots, warn)
+	order, demands, read, rootPins := walk.order, walk.demands, walk.read, walk.rootPins
 	if len(order) == 0 {
 		fmt.Fprintln(stderr, "lock: the closure is empty — nothing was read, so this says nothing about the lock")
 		return 2

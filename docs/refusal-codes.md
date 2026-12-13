@@ -130,6 +130,52 @@ or when the line is missing: the digests may describe other pins.
 Fix: regenerate both with `zpkb lock -sources -o <lock>`. A lock written
 without `-sources` removes the old sidecar.
 
+## LOCK-OVERRIDES-MISMATCH
+
+`zpkb lock --check` exits 2, before it re-resolves anything, when the lock's
+`overrides` header differs from the overrides the check was given
+(`--overrides` / `OVERRIDES`). The header is `sha256:<hex>` over the logical
+overrides of every project the lock's roots read (the sets expanded and the
+whole closure, unresolved projects included, not only the pinned ones; project
+names and parsed operations; overrides of other projects, comments, layout and
+`why` texts do not enter; independent of file order, path and mtime), or `none`
+for a lock written without overrides, or with none touching a project it read.
+The check rebuilds that project set from the lock's roots. The message names
+both values.
+
+Fix: pass the same `--overrides` directory the lock was written with, or omit it
+for a lock that says `none`; or regenerate the lock with `zpkb lock`. A lock
+without an `overrides` header predates the field and is not judged against its
+overrides (a mistyped `--overrides` directory is still refused, see below).
+
+## LOCK-OVERRIDES-DIR
+
+`zpkb lock` and `zpkb lock --check` exit 2 when `--overrides` (or `OVERRIDES`)
+names a path that cannot be read or is not a directory. A mistyped path would
+otherwise read as "no overrides". An empty value still means none. This holds
+for every lock checked, including one without an `overrides` header: that is
+the one thing a legacy lock is refused for.
+
+Fix: correct the path, or omit `--overrides`.
+
+## LOCK-OVERRIDES-MALFORMED
+
+`zpkb lock --check` exits 2 when the lock has an `overrides` header that is
+empty or not a string. Treating it as absent would switch the check off for a
+lock that claims it was written with overrides.
+
+Fix: regenerate the lock with `zpkb lock`, or delete the header line if the lock
+predates the field.
+
+## LOCK-OVERRIDES-ANCHOR
+
+`zpkb lock` exits 2 and writes nothing when the lock it rendered has no
+`pinned` line to place the `overrides` header before. The lock layout is owned
+by go-zpkg/artifact; an unexpected shape is refused, never patched silently.
+
+Fix: update zpkb and artifact to matching versions, and report the layout
+change if both are current.
+
 ## LOCK-TAG-MISMATCH
 
 `zpkb factory` refuses a pin whose lock tag does not derive to the pinned

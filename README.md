@@ -881,6 +881,30 @@ nobody ran it. An **unresolved project is kept apart from drift** for the
 mirror-image reason — a registry outage must not read as a pantry that
 changed.
 
+**A lock says which overrides produced it.** `zpkb lock --overrides <dir>`
+writes `overrides = "sha256:<hex>"` in the header: a digest over the logical
+overrides (`*.hcl`) in effect **for every project the lock's roots read** — the
+sets expanded, the whole dependency closure (unresolved projects included, not
+only the pinned ones), each such project's name and its parsed operations, in
+project order. `--check` rebuilds the same project set from the lock's roots,
+so an override that changes a set's members is caught as an overrides mismatch,
+not reported as a moved pantry. An override of a
+project nothing read does not enter, so one shared overrides
+directory does not fail every lock's check on an unrelated edit; comments,
+layout and `why` texts do not enter either, only the paths, verbs and operands
+that change a recipe. It does not depend on directory listing order, on the
+spelling of the path, on file names or on mtimes. A lock written **without**
+overrides (or with none that touch a project it read) says `overrides = "none"`. A
+mistyped `--overrides` directory is refused (`LOCK-OVERRIDES-DIR`), as is an
+empty or non-string header (`LOCK-OVERRIDES-MALFORMED`). `--check` compares it **before** the spec diff and, when
+it differs from the overrides given to the check, exits **2** with
+`LOCK-OVERRIDES-MISMATCH`, naming both values and the flag to pass (see
+[docs/refusal-codes.md](docs/refusal-codes.md)) — a spec that moved because
+the overrides differ is not a pantry that moved. A lock **without** the field
+(written before it existed) is not judged against its overrides; the only new
+refusal for such a lock is a mistyped `--overrides` directory, which is refused
+for every lock (`LOCK-OVERRIDES-DIR`).
+
 ### The header is data, not a comment
 
 The first version wrote the platform, the roots and the revisions as `#`

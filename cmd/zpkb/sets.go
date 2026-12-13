@@ -29,10 +29,19 @@ import (
 // different feedback arc set inside a cycle — which is a build order that
 // changes for no reason. Members are sorted.
 func expandSets(set *logical.Set, overlayDir, pantryDir string, roots []string, warn func(string)) []string {
-	var out []string
+	out, _ := expandSetsRead(set, overlayDir, pantryDir, roots, warn)
+	return out
+}
+
+// expandSetsRead is expandSets that also returns every project whose recipe it
+// READ (sets and plain roots alike), because the overrides were applied to each
+// of those reads: an override that adds a member to a set changes the lock
+// though the set is expanded away and never pinned.
+func expandSetsRead(set *logical.Set, overlayDir, pantryDir string, roots []string, warn func(string)) (out, read []string) {
 	seen := map[string]bool{}
 	var walk func(p string, trail []string)
 	walk = func(p string, trail []string) {
+		read = append(read, p)
 		for _, t := range trail {
 			if t == p {
 				if warn != nil {
@@ -65,7 +74,7 @@ func expandSets(set *logical.Set, overlayDir, pantryDir string, roots []string, 
 	for _, r := range roots {
 		walk(r, nil)
 	}
-	return out
+	return out, read
 }
 
 // setMembers reads a project's recipe and returns its members, sorted, or
