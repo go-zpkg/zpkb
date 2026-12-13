@@ -130,6 +130,19 @@ or when the line is missing: the digests may describe other pins.
 Fix: regenerate both with `zpkb lock -sources -o <lock>`. A lock written
 without `-sources` removes the old sidecar.
 
+## LOCK-OVERRIDES-MISMATCH
+
+`zpkb lock --check` exits 2, before it re-resolves anything, when the lock's
+`overrides` header differs from the overrides the check was given
+(`--overrides` / `OVERRIDES`). The header is `sha256:<hex>` over the logical
+overrides the lock was written with (project names and file bytes; independent
+of file order, path and mtime), or `none` for a lock written without
+overrides. The message names both values.
+
+Fix: pass the same `--overrides` directory the lock was written with, or omit it
+for a lock that says `none`; or regenerate the lock with `zpkb lock`. A lock
+without an `overrides` header predates the field and is not judged.
+
 ## LOCK-TAG-MISMATCH
 
 `zpkb factory` refuses a pin whose lock tag does not derive to the pinned

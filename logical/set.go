@@ -1,6 +1,7 @@
 package logical
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ type Set struct {
 	// Files records where each came from, so a report can name the file a
 	// reader has to open.
 	Files map[string]string
+	// sums is the sha256 of each project's file bytes, for Digest.
+	sums map[string][sha256.Size]byte
 }
 
 // LoadDir reads every *.hcl in dir.
@@ -27,7 +30,7 @@ type Set struct {
 // are still unified diffs, and a tree that has not been converted yet must
 // keep building.
 func LoadDir(dir string) (*Set, error) {
-	s := &Set{byProject: map[string]*Override{}, Files: map[string]string{}}
+	s := &Set{byProject: map[string]*Override{}, Files: map[string]string{}, sums: map[string][sha256.Size]byte{}}
 	if dir == "" {
 		return s, nil
 	}
@@ -53,6 +56,7 @@ func LoadDir(dir string) (*Set, error) {
 				prev, filepath.Base(p), o.Project)
 		}
 		s.byProject[o.Project] = o
+		s.sums[o.Project] = sha256.Sum256(src)
 		s.Files[o.Project] = filepath.Base(p)
 	}
 	return s, nil

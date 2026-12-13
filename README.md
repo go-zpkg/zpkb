@@ -881,6 +881,19 @@ nobody ran it. An **unresolved project is kept apart from drift** for the
 mirror-image reason — a registry outage must not read as a pantry that
 changed.
 
+**A lock says which overrides produced it.** `zpkb lock --overrides <dir>`
+writes `overrides = "sha256:<hex>"` in the header: a digest over the logical
+overrides (`*.hcl`) in effect — each project name and the sha256 of its file's
+bytes, in project order. It does not depend on directory listing order, on the
+spelling of the path, on file names or on mtimes; a comment edited inside an
+override does move it. A lock written **without** overrides says
+`overrides = "none"`. `--check` compares it **before** the spec diff and, when
+it differs from the overrides given to the check, exits **2** with
+`LOCK-OVERRIDES-MISMATCH`, naming both values and the flag to pass (see
+[docs/refusal-codes.md](docs/refusal-codes.md)) — a spec that moved because
+the overrides differ is not a pantry that moved. A lock **without** the field
+(written before it existed) is not judged and checks exactly as before.
+
 ### The header is data, not a comment
 
 The first version wrote the platform, the roots and the revisions as `#`

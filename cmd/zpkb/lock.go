@@ -97,6 +97,10 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 				*check, map[bool]string{true: "platform", false: "roots"}[want.Platform == ""])
 			return 2
 		}
+		// BEFORE the spec diff: see checkLockOverrides.
+		if code := checkLockOverrides(*check, *overridesDir, stderr); code != 0 {
+			return code
+		}
 		return checkLock(want, want.Roots, *pantryDir, *overlayDir, *overridesDir, want.Platform, stdout, stderr)
 	}
 	if fs.NArg() == 0 {
@@ -156,7 +160,7 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 		Pins:      pins,
 	}
 	b := strings.Builder{}
-	b.WriteString(renderLock(doc))
+	b.WriteString(withOverridesField(renderLock(doc), lockOverridesValue(lset)))
 
 	for _, u := range unresolved {
 		fmt.Fprintf(stderr, "lock: unresolved: %s\n", u)
