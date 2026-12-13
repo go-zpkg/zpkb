@@ -17,6 +17,16 @@ func urlsOf(in []source) []string {
 	return out
 }
 
+// With no restricted entry the version is never compared, so a version that
+// cannot be parsed still builds (it is only refused when a constraint needs it).
+func TestSourcesVersionsUnrestrictedEntriesNeverCompareTheVersion(t *testing.T) {
+	in := []source{vsrc("a", ".", ""), vsrc("b", "x", "")}
+	got, err := selectSourceVersions(in, "")
+	if err != nil || len(got) != 2 {
+		t.Errorf("unrestricted at an empty version: %v, %v", urlsOf(got), err)
+	}
+}
+
 // Coverage is judged per destination (review of #614, finding 1).
 func TestSourcesVersionsCoverageIsPerDestination(t *testing.T) {
 	// A source only some versions need is optional: a patch added in 2.12.

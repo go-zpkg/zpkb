@@ -1208,10 +1208,7 @@ func versionAllowed(constraint, version string) bool {
 // not hold for the newest version is not judged against that version's pins.
 // An absent or non-string constraint holds.
 func VersionConstraintAllows(constraint any, version string) bool {
-	s, ok := constraint.(string)
-	if !ok || s == "" {
-		return true
-	}
+	s, _ := constraint.(string) // "" holds for every version
 	return versionAllowed(s, version)
 }
 
