@@ -125,14 +125,15 @@ func TestSourcesVersionsAblationTurnsTheSelectionRed(t *testing.T) {
 func TestSourcesVersionsRefuseAVersionNoEntryCovers(t *testing.T) {
 	rec, err := loadHCL(t, `
 sources = [
-  { url = "`+lz4Old+`", sha256 = "`+digA+`", versions = "^2.11" },
+  { url = "`+lz4Old+`", sha256 = "`+digA+`", dest = "lib/lz4", versions = "^2.11" },
+  { url = "`+lz4New+`", sha256 = "`+digA+`", dest = "lib/lz4", versions = "^2.12" },
 ]
 `)
 	if err != nil {
 		t.Fatal(err)
 	}
 	calls, _, err := buildVersion(t, rec, "3.0.1")
-	if err == nil || !strings.Contains(err.Error(), RefusalSourcesVersionUncovered) || !strings.Contains(err.Error(), "3.0.1") {
+	if err == nil || !strings.Contains(err.Error(), RefusalSourcesVersionUncovered) || !strings.Contains(err.Error(), "3.0.1") || !strings.Contains(err.Error(), "lib/lz4") {
 		t.Fatalf("err = %v, want %s naming 3.0.1", err, RefusalSourcesVersionUncovered)
 	}
 	for _, c := range calls {

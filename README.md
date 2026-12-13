@@ -404,13 +404,22 @@ the version of THIS package being built, in the grammar dependencies use (`^2.12
 fetched only when the version being built satisfies it, and an entry without it
 applies to every version. Filters combine: an entry is fetched when its
 platforms AND its versions both match. A constraint that does not parse is
-refused when the recipe is loaded. If any entry carries `versions` and none holds
-for the version being built, the build is refused (`SOURCES-VERSION-UNCOVERED`,
-naming the version); so a source needed by only some versions still wants an
-entry that covers the others. Two entries that both hold for a version and land
-on the same `dest` (and, for a plain file, the same file name) are refused as
-`SOURCES-AMBIGUOUS` when either one is version-restricted. `zpkb sources`,
-`--source-dir` and provenance see only the selected entries.
+refused (`SOURCES-VERSIONS-INVALID`). Entries are judged per destination (the
+cleaned `dest`, plus the file name for a plain file). A restricted entry alone on
+its destination is optional: it is simply not fetched for other versions. Two or
+more restricted entries on one destination, with no unrestricted one, are
+alternatives: exactly one must hold for the version being built, else the build
+is refused (`SOURCES-VERSION-UNCOVERED` naming the destination and the version,
+or `SOURCES-AMBIGUOUS` naming both URLs). An unrestricted entry beside restricted
+ones on the same destination is an overlay, as two unrestricted archives on `.`
+are today, and refuses nothing. An entry the version excludes is never asked for
+its `sha256` pin. `zpkb sources`, `--source-dir` and provenance see only the
+selected entries.
+
+The constraint is evaluated by the dependency grammar's lenient `Satisfies`, and
+the loader's pattern accepts what it reads: a prerelease such as `2.12.0-rc.1`
+compares equal to `2.12.0` (so `>=2.12` selects it), `2.x` reads as `^2`, and
+`1-2` reads as `^1`, not as a range. Write constraints with those in mind.
 
 ```hcl
 sources = [
