@@ -32,8 +32,8 @@ func lockOverridesValue(s *logical.Set) string {
 func withOverridesField(rendered, value string) string {
 	const anchor = "\npinned           = "
 	line := fmt.Sprintf("\noverrides        = %q", value)
-	if before, after, ok := strings.Cut(rendered, anchor); ok {
-		return before + line + anchor + after
+	if out := strings.Replace(rendered, anchor, line+anchor, 1); out != rendered {
+		return out
 	}
 	// An unexpected layout: append to the header rather than lose the fact.
 	return rendered + strings.TrimPrefix(line, "\n") + "\n"
