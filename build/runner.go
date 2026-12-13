@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -508,7 +509,7 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	if err != nil {
 		return res, err
 	}
-	extras, err = selectSources(extras, tgt.Platform, tgt.Arch)
+	extras, err = selectSources(extras, version, tgt.Platform, tgt.Arch)
 	if err != nil {
 		return res, err
 	}
@@ -863,12 +864,24 @@ type source struct {
 	// platforms is the raw `platforms:` of a `sources:` entry, in the recipe-level
 	// key's spelling (see pantry.Supports). nil means every platform.
 	platforms any
+	// versions is the `versions:` constraint of a `sources:` entry, in the
+	// grammar the dependency constraints use (see checkSourceVersions). "" means
+	// every version of the package.
+	versions string
 }
 
 // oneSource derives a single fetch source from a scalar (string) or map-form
 // distributable entry, applying the version moustaches to its fields. Each
 // entry keeps its own url / strip-components / git ref.
 func oneSource(dist any, version string, toks []moustache.Token) (source, error) {
+	return oneSourceDigest(dist, version, toks, false)
+}
+
+// oneSourceDigest is oneSource with the option of NOT resolving the sha256: a
+// `sources:` entry whose `versions` excludes the version being built is kept
+// only so coverage can be judged, and its per-version digest map must not be
+// consulted (it has no entry for this version, by design).
+func oneSourceDigest(dist any, version string, toks []moustache.Token, skipDigest bool) (source, error) {
 	switch d := dist.(type) {
 	case string:
 		return source{url: moustache.Apply(d, toks)}, nil
@@ -877,11 +890,13 @@ func oneSource(dist any, version string, toks []moustache.Token) (source, error)
 		if ref, ok := d["ref"].(string); ok && ref != "" {
 			s.git, s.ref = true, moustache.Apply(ref, toks)
 		}
-		pinned, err := pinnedDigest(d["sha256"], version)
-		if err != nil {
-			return s, err
+		if !skipDigest {
+			pinned, err := pinnedDigest(d["sha256"], version)
+			if err != nil {
+				return s, err
+			}
+			s.sha256 = pinned
 		}
-		s.sha256 = pinned
 		// `${{url}}` in a sha refers to this entry's own url, so the token is
 		// added here rather than by the caller: a list-form distributable has a
 		// different url per entry, and openssl.org is exactly that shape.
@@ -916,7 +931,7 @@ func oneSource(dist any, version string, toks []moustache.Token) (source, error)
 			if _, has := d["strip-components"]; has {
 				return s, fmt.Errorf("%s: strip-components has no meaning with extract: false", s.url)
 			}
-			if s.sha256 == "" {
+			if s.sha256 == "" && !skipDigest {
 				return s, fmt.Errorf("%s: a plain file (extract: false) must pin a sha256", s.url)
 			}
 		}
@@ -989,14 +1004,26 @@ func extraSourcesOf(v any, version, tag string) ([]source, error) {
 		if !ok {
 			return nil, fmt.Errorf("sources[%d] must be a map with url and sha256, got %T", i, e)
 		}
-		s, err := oneSource(d, version, toks)
+		// The version filter runs BEFORE the digest is resolved: an entry for
+		// another version has no pin for this one, and must not fail the build.
+		constraint := ""
+		if raw, present := d["versions"]; present && raw != nil {
+			vs, err := checkSourceVersions(raw)
+			if err != nil {
+				return nil, fmt.Errorf("sources[%d] %s: %w", i, str(d["url"]), err)
+			}
+			constraint = vs
+		}
+		excluded := constraint != "" && !versionAllowed(constraint, version)
+		s, err := oneSourceDigest(d, version, toks, excluded)
 		if err != nil {
 			return nil, fmt.Errorf("sources[%d]: %w", i, err)
 		}
+		s.versions = constraint
 		if s.git {
 			return nil, fmt.Errorf("sources[%d] %s: a git ref cannot be pinned by a sha256, so it is not a source", i, s.url)
 		}
-		if s.sha256 == "" {
+		if s.sha256 == "" && !excluded {
 			return nil, fmt.Errorf("sources[%d] %s: sha256 is required — an unpinned extra source is the defect this key exists to remove", i, s.url)
 		}
 		if raw, present := d["platforms"]; present && raw != nil {
@@ -1058,7 +1085,7 @@ func checkSourcePlatforms(v any) error {
 // NONE of them covers the target the build is refused — a bootstrap archive
 // for another host is not a substitute for the one this host needs, and going
 // on without it fails later, somewhere unrecognisable.
-func selectSources(all []source, platform, arch string) ([]source, error) {
+func selectSources(all []source, version, platform, arch string) ([]source, error) {
 	var out []source
 	restricted, covered := 0, 0
 	for _, s := range all {
@@ -1075,7 +1102,142 @@ func selectSources(all []source, platform, arch string) ([]source, error) {
 	if restricted > 0 && covered == 0 {
 		return nil, fmt.Errorf("sources: no platform-restricted entry covers the target %s/%s", platform, arch)
 	}
+	return selectSourceVersions(out, version)
+}
+
+// Refusal codes of the `versions:` condition of a `sources:` entry.
+const (
+	// RefusalSourcesVersionUncovered: entries carry `versions:`, and none holds
+	// for the version being built.
+	RefusalSourcesVersionUncovered = "SOURCES-VERSION-UNCOVERED"
+	// RefusalSourcesAmbiguous: two entries that both hold for the version land
+	// on the same destination (and file name), one of them version-restricted,
+	// so which one wins would be an accident.
+	RefusalSourcesAmbiguous = "SOURCES-AMBIGUOUS"
+	// RefusalSourcesVersionsInvalid: a `versions:` that is not a string, or not
+	// a constraint of the dependency grammar.
+	RefusalSourcesVersionsInvalid = "SOURCES-VERSIONS-INVALID"
+)
+
+// selectSourceVersions applies the `versions:` of the entries to the version
+// being built, the version twin of the platform filter above. An entry without
+// `versions` applies to every version. When some entries are restricted and NONE
+// holds for the version, the build is refused and the version named.
+func selectSourceVersions(in []source, version string) ([]source, error) {
+	restricted := 0
+	for _, s := range in {
+		if s.versions != "" {
+			restricted++
+		}
+	}
+	if restricted == 0 {
+		return in, nil
+	}
+	v := artifact.ParseVer(version)
+	if v.Raw == "" {
+		return nil, fmt.Errorf("%s: sources: version %q cannot be compared with a `versions` constraint", RefusalSourcesVersionUncovered, version)
+	}
+	// Entries that land on the same (cleaned) destination are judged together.
+	//  - one restricted entry alone is OPTIONAL: not fetched for other versions;
+	//  - two or more restricted entries, no unrestricted one, are ALTERNATIVES:
+	//    exactly one must hold (none: UNCOVERED, several: AMBIGUOUS);
+	//  - an unrestricted entry beside restricted ones is an OVERLAY, as two
+	//    unrestricted archives on one dest are today: nothing is refused.
+	var keys []string
+	groups := map[string][]int{}
+	for i, s := range in {
+		k := sourceKey(s)
+		if _, ok := groups[k]; !ok {
+			keys = append(keys, k)
+		}
+		groups[k] = append(groups[k], i)
+	}
+	keep := make([]bool, len(in))
+	for _, k := range keys {
+		unrestricted := 0
+		var matched []int
+		for _, i := range groups[k] {
+			s := in[i]
+			if s.versions == "" {
+				unrestricted++
+				keep[i] = true
+			} else if disableSourceVersionFilter || v.Satisfies(s.versions) {
+				matched = append(matched, i)
+				keep[i] = true
+			}
+		}
+		if unrestricted > 0 || len(groups[k]) < 2 {
+			continue
+		}
+		switch {
+		case len(matched) == 0:
+			return nil, fmt.Errorf("%s: sources: no entry for destination %q holds for version %s", RefusalSourcesVersionUncovered, k, version)
+		case len(matched) > 1:
+			return nil, fmt.Errorf("%s: sources: %s and %s both apply to version %s and land on %q", RefusalSourcesAmbiguous, in[matched[0]].url, in[matched[1]].url, version, k)
+		}
+	}
+	var out []source
+	for i, s := range in {
+		if keep[i] {
+			out = append(out, s)
+		}
+	}
 	return out, nil
+}
+
+// sourceKey names where an entry lands: its cleaned destination, plus the file
+// name for a plain file (two files in one directory only collide on a name).
+func sourceKey(s source) string {
+	k := path.Clean(s.dest)
+	if s.file {
+		k += "/" + path.Base(s.url)
+	}
+	return k
+}
+
+// versionAllowed reports whether a `versions` constraint holds for version. A
+// version that cannot be compared holds (the caller refuses it by name later),
+// so that the digest of an entry is not skipped on a guess.
+func versionAllowed(constraint, version string) bool {
+	v := artifact.ParseVer(version)
+	return v.Raw == "" || v.Satisfies(constraint)
+}
+
+// VersionConstraintAllows is versionAllowed for callers outside the package
+// (`zpkb lint --check-newest-pinned`): a `sources:` entry whose `versions` does
+// not hold for the newest version is not judged against that version's pins.
+// An absent or non-string constraint holds.
+func VersionConstraintAllows(constraint any, version string) bool {
+	s, _ := constraint.(string) // "" holds for every version
+	return versionAllowed(s, version)
+}
+
+// disableSourceVersionFilter exists for the ablation test only: it turns the
+// version filter off so a test can prove it is what keeps the wrong entry out.
+var disableSourceVersionFilter bool
+
+// sourceVersionsRE is the grammar artifact's Ver.Satisfies reads, which is the
+// one dependency constraints use: alternatives joined by `||`, each a
+// comparator (`^ ~ = >= <= > <` or none) with a version, optionally followed by
+// further `<`/`>` comparators (">=2.12<3"), or `*`. It must stay the schema's
+// `sourceVersions` pattern.
+const sourceVersionsRE = `^\s*(\*|(>=|<=|>|<|\^|~|=)?\s*[0-9][0-9A-Za-z]*([._+-][0-9A-Za-z]+)*)(\s*(>=|<=|>|<)\s*[0-9][0-9A-Za-z]*([._+-][0-9A-Za-z]+)*)*(\s*\|\|\s*(\*|(>=|<=|>|<|\^|~|=)?\s*[0-9][0-9A-Za-z]*([._+-][0-9A-Za-z]+)*)(\s*(>=|<=|>|<)\s*[0-9][0-9A-Za-z]*([._+-][0-9A-Za-z]+)*)*)*\s*$`
+
+var sourceVersionsPattern = regexp.MustCompile(sourceVersionsRE)
+
+// checkSourceVersions refuses a `versions:` that is not a constraint of the
+// dependency grammar. artifact's Satisfies is lenient (garbage reads as a
+// version with no digits), so an unchecked typo would silently select nothing or
+// everything.
+func checkSourceVersions(v any) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("%s: versions must be a string constraint such as \"^2.12\", got %T", RefusalSourcesVersionsInvalid, v)
+	}
+	if !sourceVersionsPattern.MatchString(s) {
+		return "", fmt.Errorf("%s: versions %q is not a version constraint (want e.g. ^2.12, >=2.12<3, =2.11.4, or alternatives joined by ||)", RefusalSourcesVersionsInvalid, s)
+	}
+	return strings.TrimSpace(s), nil
 }
 
 // hex64 is a lowercase SHA-256 in hex, which is the only shape a pinned

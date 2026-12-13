@@ -398,6 +398,38 @@ sources = [
 ]
 ```
 
+`versions` is optional and is the version twin of `platforms`: a constraint on
+the version of THIS package being built, in the grammar dependencies use (`^2.12`,
+`>=2.12<3`, `=2.11.4`, alternatives joined by `||`). An entry with `versions` is
+fetched only when the version being built satisfies it, and an entry without it
+applies to every version. Filters combine: an entry is fetched when its
+platforms AND its versions both match. A constraint that does not parse is
+refused (`SOURCES-VERSIONS-INVALID`). Entries are judged per destination (the
+cleaned `dest`, plus the file name for a plain file). A restricted entry alone on
+its destination is optional: it is simply not fetched for other versions. Two or
+more restricted entries on one destination, with no unrestricted one, are
+alternatives: exactly one must hold for the version being built, else the build
+is refused (`SOURCES-VERSION-UNCOVERED` naming the destination and the version,
+or `SOURCES-AMBIGUOUS` naming both URLs). An unrestricted entry beside restricted
+ones on the same destination is an overlay, as two unrestricted archives on `.`
+are today, and refuses nothing. An entry the version excludes is never asked for
+its `sha256` pin. `zpkb sources`, `--source-dir` and provenance see only the
+selected entries.
+
+The constraint is evaluated by the dependency grammar's lenient `Satisfies`, and
+the loader's pattern accepts what it reads: a prerelease such as `2.12.0-rc.1`
+compares equal to `2.12.0` (so `>=2.12` selects it), `2.x` reads as `^2`, and
+`1-2` reads as `^1`, not as a range. Write constraints with those in mind.
+
+```hcl
+sources = [
+  { url = "https://github.com/lz4/lz4/archive/0015e74e....tar.gz", sha256 = "...",
+    dest = "lib/lz4", "strip-components" = 1, versions = "<2.12" },
+  { url = "https://github.com/lz4/lz4/archive/7683d53a....tar.gz", sha256 = "...",
+    dest = "lib/lz4", "strip-components" = 1, versions = ">=2.12" },
+]
+```
+
 A plain file never overwrites a file already in the build directory. Sources
 are fetched after `distributable`, in the order listed, and each lands in the
 build's provenance as a material (URI and SHA-256) after the main source.

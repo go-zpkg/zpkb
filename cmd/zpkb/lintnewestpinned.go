@@ -47,11 +47,14 @@ func newestPinGaps(spec, dist, sources any) ([]string, error) {
 	type pinned struct {
 		label string
 		sha   any
+		// versions is the entry's `versions` constraint: an entry that does not
+		// hold for the newest version is not judged against its pins.
+		versions any
 	}
 	var pins []pinned
 	addEntry := func(label string, e any) {
 		if m, ok := e.(map[string]any); ok && m["sha256"] != nil {
-			pins = append(pins, pinned{label, m["sha256"]})
+			pins = append(pins, pinned{label, m["sha256"], m["versions"]})
 		}
 	}
 	if lst, ok := dist.([]any); ok {
@@ -77,6 +80,9 @@ func newestPinGaps(spec, dist, sources any) ([]string, error) {
 	}
 	var out []string
 	for _, p := range pins {
+		if !build.VersionConstraintAllows(p.versions, newest) {
+			continue
+		}
 		if _, err := build.PinnedDigest(p.sha, newest); err != nil {
 			out = append(out, fmt.Sprintf("%s: newest resolved version is %s: %v", p.label, newest, err))
 		}

@@ -37,7 +37,7 @@ func RecipeSourceURLs(r *pantry.Recipe, version, tag, platform, arch string) ([]
 	if err != nil {
 		return nil, err
 	}
-	extras, err = selectSources(extras, platform, arch)
+	extras, err = selectSources(extras, version, platform, arch)
 	if err != nil {
 		return nil, err
 	}

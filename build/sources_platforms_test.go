@@ -85,12 +85,12 @@ func TestBuildRefusesATargetNoRestrictedSourceCovers(t *testing.T) {
 
 // An unrestricted entry alone never triggers the refusal: no entry restricts.
 func TestUnrestrictedSourcesAreNeverRefused(t *testing.T) {
-	got, err := selectSources([]source{{url: "u"}}, "windows", "aarch64")
+	got, err := selectSources([]source{{url: "u"}}, "1.0", "windows", "aarch64")
 	if err != nil || len(got) != 1 {
 		t.Errorf("got %v, %v", got, err)
 	}
 	// Restricted entries alongside an unrestricted one still need a cover.
-	_, err = selectSources([]source{{url: "u"}, {url: "v", platforms: []any{"linux"}}}, "windows", "aarch64")
+	_, err = selectSources([]source{{url: "u"}, {url: "v", platforms: []any{"linux"}}}, "1.0", "windows", "aarch64")
 	if err == nil {
 		t.Error("an uncovered target was accepted because an unrestricted entry exists")
 	}

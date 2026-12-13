@@ -81,6 +81,34 @@ Fix: run `zpkb sources --lock <lock> --out DIR` with network access, or drop
 `--offline`. Note for builders: `go-zpkg/packages` `builder/sovereign-build.sh`
 must keep `SOURCE_DIR` like `OFFLINE` and run `zpkb sources` on the host.
 
+## SOURCES-VERSION-UNCOVERED
+
+Two or more `sources` entries share a destination (the cleaned `dest`, plus the
+file name for `extract: false`), all of them carry a `versions` constraint, and
+none holds for the version being built. They are alternatives, so one must. The
+build is refused, naming the destination and the version, and nothing is
+fetched. A restricted entry alone on its destination is optional and never
+raises this; an unrestricted entry on the destination makes it an overlay.
+Fix: add an entry whose `versions` covers this version.
+
+## SOURCES-AMBIGUOUS
+
+Two or more `sources` entries, all version-restricted, land on the same
+destination (the cleaned `dest`, plus the file name for `extract: false`) and
+more than one holds for the version being built. Which one wins would be an
+accident, so the build is refused naming two of the URLs. Fix: make the
+`versions` constraints disjoint. An unrestricted entry beside a restricted one
+on the same `dest` is NOT this refusal: archives overlay on a directory, as two
+unrestricted ones do today.
+
+## SOURCES-VERSIONS-INVALID
+
+A `sources` entry's `versions` is not a string, or is a string that is not a
+constraint of the dependency grammar (`^2.12`, `>=2.12<3`, `=2.11.4`, `*`,
+alternatives joined by `||`). It is refused when the recipe is loaded, because
+the evaluator is lenient and would otherwise read a typo as a constraint that
+selects nothing or everything. Fix: write a constraint of that grammar.
+
 ## SOURCE-DIGEST-MISMATCH
 
 `zpkb sources` exits 1 on bytes whose `sha256` is not the digest the lock
