@@ -8,6 +8,8 @@ import (
 
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/logical"
+	"github.com/go-zpkg/zpkb/pantry"
+	"github.com/go-zpkg/zpkb/target"
 )
 
 // lockOverridesNone is what a lock written WITHOUT overrides says. A lock with
@@ -21,12 +23,12 @@ const lockOverridesNone = "none"
 // without the `pinned` anchor.
 var lockRenderer = renderLock
 
-// lockOverridesValue is the header value for a set seen from a closure: the
-// digest of the overrides of the closure's projects, or "none" when no project
-// of it is overridden. Overrides of projects outside the closure are not part
-// of what produced the lock and must not move it.
-func lockOverridesValue(s *logical.Set, closure []string) string {
-	if d := s.DigestOf(closure); d != "" {
+// lockOverridesValue is the header value for a set seen from the projects a
+// resolution read (lockWalk.scope): the digest of the overrides of those
+// projects, or "none" when none of them is overridden. Overrides of projects
+// nothing read are not part of what produced the lock and must not move it.
+func lockOverridesValue(s *logical.Set, scope []string) string {
+	if d := s.DigestOf(scope); d != "" {
 		return d
 	}
 	return lockOverridesNone
@@ -97,13 +99,30 @@ func checkOverridesDir(dir string) error {
 	return nil
 }
 
-// closureOfLock is the projects a lock pins: what the check resolves again.
-func closureOfLock(pins []lockedPin) []string {
-	out := make([]string, 0, len(pins))
-	for _, p := range pins {
-		out = append(out, p.Project)
-	}
-	return out
+// lockWalk is one resolution walk of a lock's roots: the set expansion, the
+// dependency closure, and every project whose recipe was READ with the
+// overrides applied. The write path and the check path both take it from
+// walkLock, so the project set the digest covers is the same on both sides by
+// construction.
+type lockWalk struct {
+	rootPins map[string]string
+	order    []string
+	demands  map[string][]string
+	read     map[string][]*pantry.Recipe
+	// scope is every project the overrides could have acted on: the sets and
+	// roots expandSets walked, plus the whole closure (`order`), unresolved
+	// projects included — not only the ones that end up pinned.
+	scope []string
+}
+
+// walkLock expands roots (constraints split off, sets expanded) and walks their
+// closure, recording the overrides' scope.
+func walkLock(lset *logical.Set, overlayDir, pantryDir string, tgt target.Target, roots []string, warn func(string)) lockWalk {
+	bare, rootPins := closureRoots(roots, warn)
+	expanded, setsRead := expandSetsRead(lset, overlayDir, pantryDir, bare, warn)
+	order, demands, read := closureOf(lset, overlayDir, pantryDir, tgt, expanded, warn)
+	scope := append(append([]string(nil), setsRead...), order...)
+	return lockWalk{rootPins: rootPins, order: order, demands: demands, read: read, scope: scope}
 }
 
 // checkLockOverrides refuses a --check made against other overrides than the
@@ -111,8 +130,13 @@ func closureOfLock(pins []lockedPin) []string {
 // the overrides differ is not a moved pantry, and the diff would not say so.
 // It returns 0 when the check may go on, else the exit code (2).
 //
-// A lock without the field behaves as it always did: nothing is judged.
-func checkLockOverrides(path, overridesDir string, pins []lockedPin, stderr io.Writer) int {
+// scope gives the projects the lock's roots read (see lockWalk.scope), computed
+// by the caller from the loaded overrides; nil means none.
+//
+// A mistyped --overrides is refused for every lock, header or not: reading it
+// as "no overrides" would judge the lock against nothing. Beyond that, a lock
+// without the header is not judged.
+func checkLockOverrides(path, overridesDir string, scope func(*logical.Set) []string, stderr io.Writer) int {
 	was, has, err := lockOverridesOf(path)
 	if err != nil {
 		fmt.Fprintln(stderr, "lock:", err)
@@ -130,9 +154,11 @@ func checkLockOverrides(path, overridesDir string, pins []lockedPin, stderr io.W
 		fmt.Fprintln(stderr, "lock:", err)
 		return 2
 	}
-	// The lock's own pins are its closure: the digest was taken over exactly
-	// these projects when it was written.
-	now := lockOverridesValue(lset, closureOfLock(pins))
+	var projects []string
+	if scope != nil {
+		projects = scope(lset)
+	}
+	now := lockOverridesValue(lset, projects)
 	if was == now {
 		return 0
 	}

@@ -98,7 +98,13 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		// BEFORE the spec diff: see checkLockOverrides.
-		if code := checkLockOverrides(*check, *overridesDir, want.Pins, stderr); code != 0 {
+		// The digest covers every project the roots READ, rebuilt here the
+		// way the write path built it (walkLock), not the lock's pins.
+		posn, parch, _ := strings.Cut(want.Platform, "/")
+		scope := func(lset *logical.Set) []string {
+			return walkLock(lset, *overlayDir, *pantryDir, target.Target{Platform: posn, Arch: parch}, want.Roots, nil).scope
+		}
+		if code := checkLockOverrides(*check, *overridesDir, scope, stderr); code != 0 {
 			return code
 		}
 		return checkLock(want, want.Roots, *pantryDir, *overlayDir, *overridesDir, want.Platform, stdout, stderr)
@@ -136,9 +142,8 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 	tgt := target.Target{Platform: osn, Arch: arch}
 	warn := func(s string) { fmt.Fprintln(stderr, s) }
 
-	bare, rootPins := closureRoots(fs.Args(), warn)
-	roots := expandSets(lset, *overlayDir, *pantryDir, bare, warn)
-	order, demands, read := closureOf(lset, *overlayDir, *pantryDir, tgt, roots, warn)
+	walk := walkLock(lset, *overlayDir, *pantryDir, tgt, fs.Args(), warn)
+	order, demands, read, rootPins := walk.order, walk.demands, walk.read, walk.rootPins
 	if len(order) == 0 {
 		fmt.Fprintln(stderr, "lock: the closure is empty — nothing was read, which is a failure and not a clean result")
 		return 1
@@ -164,7 +169,7 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 		Pins:      pins,
 	}
 	b := strings.Builder{}
-	withOv, err := withOverridesField(lockRenderer(doc), lockOverridesValue(lset, closureOfLock(pins)))
+	withOv, err := withOverridesField(lockRenderer(doc), lockOverridesValue(lset, walk.scope))
 	if err != nil {
 		fmt.Fprintf(stderr, "lock: %v\n", err)
 		return 2

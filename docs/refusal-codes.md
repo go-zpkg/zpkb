@@ -135,21 +135,26 @@ without `-sources` removes the old sidecar.
 `zpkb lock --check` exits 2, before it re-resolves anything, when the lock's
 `overrides` header differs from the overrides the check was given
 (`--overrides` / `OVERRIDES`). The header is `sha256:<hex>` over the logical
-overrides of the projects the lock pins (project names and parsed operations;
-overrides of other projects, comments, layout and `why` texts do not enter;
-independent of file order, path and mtime), or `none` for a lock written
-without overrides, or with none touching its closure. The message names both
-values.
+overrides of every project the lock's roots read (the sets expanded and the
+whole closure, unresolved projects included, not only the pinned ones; project
+names and parsed operations; overrides of other projects, comments, layout and
+`why` texts do not enter; independent of file order, path and mtime), or `none`
+for a lock written without overrides, or with none touching a project it read.
+The check rebuilds that project set from the lock's roots. The message names
+both values.
 
 Fix: pass the same `--overrides` directory the lock was written with, or omit it
 for a lock that says `none`; or regenerate the lock with `zpkb lock`. A lock
-without an `overrides` header predates the field and is not judged.
+without an `overrides` header predates the field and is not judged against its
+overrides (a mistyped `--overrides` directory is still refused, see below).
 
 ## LOCK-OVERRIDES-DIR
 
 `zpkb lock` and `zpkb lock --check` exit 2 when `--overrides` (or `OVERRIDES`)
 names a path that cannot be read or is not a directory. A mistyped path would
-otherwise read as "no overrides". An empty value still means none.
+otherwise read as "no overrides". An empty value still means none. This holds
+for every lock checked, including one without an `overrides` header: that is
+the one thing a legacy lock is refused for.
 
 Fix: correct the path, or omit `--overrides`.
 
