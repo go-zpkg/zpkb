@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/go-zpkg/artifact"
+	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/pantry"
 	"github.com/go-zpkg/zpkb/target"
@@ -118,10 +119,24 @@ type lockWalk struct {
 // walkLock expands roots (constraints split off, sets expanded) and walks their
 // closure, recording the overrides' scope.
 func walkLock(lset *logical.Set, overlayDir, pantryDir string, tgt target.Target, roots []string, warn func(string)) lockWalk {
+	if warn == nil {
+		// closureOf calls warn for every dependency it has no recipe for.
+		warn = func(string) {}
+	}
 	bare, rootPins := closureRoots(roots, warn)
 	expanded, setsRead := expandSetsRead(lset, overlayDir, pantryDir, bare, warn)
 	order, demands, read := closureOf(lset, overlayDir, pantryDir, tgt, expanded, warn)
 	scope := append(append([]string(nil), setsRead...), order...)
+	// A project the walk VISITED but whose recipe failed to load (an override
+	// can break it) never reaches `order`; it is still a dependency of a recipe
+	// that was read, so it enters the scope through those recipes.
+	for _, recs := range read {
+		for _, rec := range recs {
+			for _, spec := range build.DepSpecs(rec.Dependencies, tgt) {
+				scope = append(scope, depName(spec))
+			}
+		}
+	}
 	return lockWalk{rootPins: rootPins, order: order, demands: demands, read: read, scope: scope}
 }
 

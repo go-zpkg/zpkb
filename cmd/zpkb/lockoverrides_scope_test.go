@@ -107,3 +107,47 @@ func TestLockOverridesOnAnUnresolvedProjectMoveTheDigest(t *testing.T) {
 		t.Errorf("A/A was refused: err=%q", e)
 	}
 }
+
+// A dependency with no recipe is skipped by the walk with a warning, which is
+// ordinary. --check used to pass a nil warn and crash on it.
+func TestCheckOfALockWithASkippedDependencyDoesNotCrash(t *testing.T) {
+	p, _ := lockbed(t, map[string]string{
+		"lib.org": "dependencies:\n  nowhere.org: '*'\n" + lockableRecipe,
+	})
+	lock, text := lockWith(t, p, "")
+	if !strings.Contains(text, `overrides        = "none"`) {
+		t.Fatalf("fixture:\n%s", text)
+	}
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("--check panicked on a skipped dependency: %v", r)
+		}
+	}()
+	if code, _, e := checkWith(p, lock, ""); code != 0 {
+		t.Errorf("check: code=%d err=%q", code, e)
+	}
+}
+
+// An override that makes a dependency's recipe FAIL to load keeps it out of
+// the closure's order, yet the override acted: it is in the digest.
+func TestLockOverridesThatBreakADependencyMoveTheDigest(t *testing.T) {
+	p, _ := lockbed(t, map[string]string{
+		"lib.org": "dependencies:\n  dep.org: '*'\n" + lockableRecipe,
+		"dep.org": lockableRecipe,
+	})
+	breakDep := ovDir(t, [][2]string{{"dep.hcl", "project = \"dep.org\"\nwhy = \"w\"\nedits = [{ path = \"versions\", set = 5, why = \"w\" }]\n"}})
+	lockA, textA := lockWith(t, p, breakDep)
+	if strings.Contains(textA, `"dep.org" = {`) {
+		t.Fatalf("fixture: the broken dependency must not be pinned:\n%s", textA)
+	}
+	if !strings.Contains(textA, `overrides        = "sha256:`) {
+		t.Fatalf("an override that broke a dependency is not in the digest:\n%s", textA)
+	}
+	code, out, e := checkWith(p, lockA, "")
+	if code != 2 || !strings.Contains(e, "LOCK-OVERRIDES-MISMATCH") || strings.Contains(out, "moved") {
+		t.Errorf("A/none: code=%d out=%q err=%q", code, out, e)
+	}
+	if code, _, e := checkWith(p, lockA, breakDep); code == 2 {
+		t.Errorf("A/A refused: %q", e)
+	}
+}
