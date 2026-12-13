@@ -157,6 +157,38 @@ func TestLockOverridesOutsideTheClosureDoNotMoveTheCheck(t *testing.T) {
 	}
 }
 
+// checkOverridesDir on both sides of each guard. A crash is reported as this
+// test's failure, so it runs before the CLI test below, which a crash would
+// end with the whole binary.
+func TestCheckOverridesDir(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	check := func(d string) (err error, crashed any) {
+		defer func() { crashed = recover() }()
+		return checkOverridesDir(d), nil
+	}
+	for _, c := range []struct {
+		dir, says string
+	}{
+		{"", ""},
+		{t.TempDir(), ""},
+		{filepath.Join(t.TempDir(), "nope"), "cannot be read"},
+		{file, "is not a directory"},
+	} {
+		err, crashed := check(c.dir)
+		switch {
+		case crashed != nil:
+			t.Errorf("%q: crashed (%v), want a refusal or nil", c.dir, crashed)
+		case c.says == "" && err != nil:
+			t.Errorf("%q: refused (%v), want nil", c.dir, err)
+		case c.says != "" && (err == nil || !strings.Contains(err.Error(), "LOCK-OVERRIDES-DIR") || !strings.Contains(err.Error(), c.says)):
+			t.Errorf("%q: got %v, want LOCK-OVERRIDES-DIR %q", c.dir, err, c.says)
+		}
+	}
+}
+
 // A mistyped --overrides must not read as "no overrides".
 func TestLockRefusesAMissingOverridesDirectory(t *testing.T) {
 	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
@@ -182,7 +214,13 @@ func TestLockRefusesAMissingOverridesDirectory(t *testing.T) {
 func TestLockRefusesAMalformedOverridesHeader(t *testing.T) {
 	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
 	_, text := lockWith(t, p, "")
-	for _, repl := range []string{`overrides        = ""`, `overrides        = 7`, `overrides        = ["none"]`} {
+	// The refusal names what it found, so a user can tell an emptied header
+	// from a mistyped one.
+	for repl, says := range map[string]string{
+		`overrides        = ""`:       "is an empty string",
+		`overrides        = 7`:        "is not a string (",
+		`overrides        = ["none"]`: "is not a string (",
+	} {
 		bad := strings.Replace(text, `overrides        = "none"`, repl, 1)
 		if bad == text {
 			t.Fatalf("no header to replace:\n%s", text)
@@ -191,8 +229,8 @@ func TestLockRefusesAMalformedOverridesHeader(t *testing.T) {
 		if err := os.WriteFile(path, []byte(bad), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if code, out, e := checkWith(p, path, ""); code != 2 || !strings.Contains(e, "LOCK-OVERRIDES-MALFORMED") || strings.Contains(out, "none moved") {
-			t.Errorf("%s: code=%d out=%q err=%q", repl, code, out, e)
+		if code, out, e := checkWith(p, path, ""); code != 2 || !strings.Contains(e, "LOCK-OVERRIDES-MALFORMED") || !strings.Contains(e, says) || strings.Contains(out, "none moved") {
+			t.Errorf("%s: want %q; code=%d out=%q err=%q", repl, says, code, out, e)
 		}
 	}
 }
