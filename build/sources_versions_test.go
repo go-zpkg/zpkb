@@ -171,6 +171,21 @@ sources = [
 	}
 }
 
+// Plain files share a dest directory: only the same file name collides.
+func TestSourcesVersionsPlainFilesCollideOnTheirName(t *testing.T) {
+	mk := func(url, v string) source {
+		return source{url: url, dest: "dl", file: true, versions: v}
+	}
+	got, err := selectSourceVersions([]source{mk("https://x/a/one.bin", "^2"), mk("https://x/a/two.bin", "^2")}, "2.1")
+	if err != nil || len(got) != 2 {
+		t.Errorf("different names: %v, %v", got, err)
+	}
+	_, err = selectSourceVersions([]source{mk("https://x/a/one.bin", "^2"), mk("https://x/b/one.bin", ">=2")}, "2.1")
+	if err == nil || !strings.Contains(err.Error(), RefusalSourcesAmbiguous) {
+		t.Errorf("same name: err = %v, want %s", err, RefusalSourcesAmbiguous)
+	}
+}
+
 // A version that cannot be parsed is refused by name, even against `*`, and a
 // constraint that is not a string is refused as such, not as a bad pattern.
 func TestSourcesVersionsRefuseWhatCannotBeCompared(t *testing.T) {
