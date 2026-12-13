@@ -81,6 +81,21 @@ Fix: run `zpkb sources --lock <lock> --out DIR` with network access, or drop
 `--offline`. Note for builders: `go-zpkg/packages` `builder/sovereign-build.sh`
 must keep `SOURCE_DIR` like `OFFLINE` and run `zpkb sources` on the host.
 
+## SOURCES-VERSION-UNCOVERED
+
+A recipe's `sources` carry a `versions` constraint on at least one entry, and
+none holds for the version being built. The build is refused, naming the
+version, and nothing is fetched. An unrestricted entry does not count as
+covering (the refusal mirrors the `platforms` one). Fix: add an entry whose
+`versions` covers this version.
+
+## SOURCES-AMBIGUOUS
+
+Two `sources` entries both hold for the version being built, land on the same
+`dest` (and, for `extract: false`, the same file name), and at least one has a
+`versions` constraint. Which one wins would be an accident, so the build is
+refused naming both URLs. Fix: make the `versions` constraints disjoint.
+
 ## SOURCE-DIGEST-MISMATCH
 
 `zpkb sources` exits 1 on bytes whose `sha256` is not the digest the lock

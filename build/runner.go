@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -508,7 +509,7 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	if err != nil {
 		return res, err
 	}
-	extras, err = selectSources(extras, tgt.Platform, tgt.Arch)
+	extras, err = selectSources(extras, version, tgt.Platform, tgt.Arch)
 	if err != nil {
 		return res, err
 	}
@@ -863,6 +864,10 @@ type source struct {
 	// platforms is the raw `platforms:` of a `sources:` entry, in the recipe-level
 	// key's spelling (see pantry.Supports). nil means every platform.
 	platforms any
+	// versions is the `versions:` constraint of a `sources:` entry, in the
+	// grammar the dependency constraints use (see checkSourceVersions). "" means
+	// every version of the package.
+	versions string
 }
 
 // oneSource derives a single fetch source from a scalar (string) or map-form
@@ -1005,6 +1010,13 @@ func extraSourcesOf(v any, version, tag string) ([]source, error) {
 			}
 			s.platforms = raw
 		}
+		if raw, present := d["versions"]; present && raw != nil {
+			vs, err := checkSourceVersions(raw)
+			if err != nil {
+				return nil, fmt.Errorf("sources[%d] %s: %w", i, s.url, err)
+			}
+			s.versions = vs
+		}
 		s.dest = "."
 		if raw, present := d["dest"]; present {
 			ds, ok := raw.(string)
@@ -1058,7 +1070,7 @@ func checkSourcePlatforms(v any) error {
 // NONE of them covers the target the build is refused — a bootstrap archive
 // for another host is not a substitute for the one this host needs, and going
 // on without it fails later, somewhere unrecognisable.
-func selectSources(all []source, platform, arch string) ([]source, error) {
+func selectSources(all []source, version, platform, arch string) ([]source, error) {
 	var out []source
 	restricted, covered := 0, 0
 	for _, s := range all {
@@ -1075,7 +1087,92 @@ func selectSources(all []source, platform, arch string) ([]source, error) {
 	if restricted > 0 && covered == 0 {
 		return nil, fmt.Errorf("sources: no platform-restricted entry covers the target %s/%s", platform, arch)
 	}
+	return selectSourceVersions(out, version)
+}
+
+// Refusal codes of the `versions:` condition of a `sources:` entry.
+const (
+	// RefusalSourcesVersionUncovered: entries carry `versions:`, and none holds
+	// for the version being built.
+	RefusalSourcesVersionUncovered = "SOURCES-VERSION-UNCOVERED"
+	// RefusalSourcesAmbiguous: two entries that both hold for the version land
+	// on the same destination (and file name), one of them version-restricted,
+	// so which one wins would be an accident.
+	RefusalSourcesAmbiguous = "SOURCES-AMBIGUOUS"
+)
+
+// selectSourceVersions applies the `versions:` of the entries to the version
+// being built, the version twin of the platform filter above. An entry without
+// `versions` applies to every version. When some entries are restricted and NONE
+// holds for the version, the build is refused and the version named.
+func selectSourceVersions(in []source, version string) ([]source, error) {
+	restricted := 0
+	for _, s := range in {
+		if s.versions != "" {
+			restricted++
+		}
+	}
+	if restricted == 0 {
+		return in, nil
+	}
+	v := artifact.ParseVer(version)
+	if v.Raw == "" {
+		return nil, fmt.Errorf("%s: sources: version %q cannot be compared with a `versions` constraint", RefusalSourcesVersionUncovered, version)
+	}
+	var out []source
+	covered := 0
+	for _, s := range in {
+		if s.versions != "" {
+			if !disableSourceVersionFilter && !v.Satisfies(s.versions) {
+				continue
+			}
+			covered++
+		}
+		out = append(out, s)
+	}
+	if covered == 0 {
+		return nil, fmt.Errorf("%s: sources: no version-restricted entry covers version %s", RefusalSourcesVersionUncovered, version)
+	}
+	seen := map[string]source{}
+	for _, s := range out {
+		k := s.dest
+		if s.file {
+			k += "/" + path.Base(s.url)
+		}
+		if prev, dup := seen[k]; dup && (prev.versions != "" || s.versions != "") {
+			return nil, fmt.Errorf("%s: sources: %s and %s both apply to version %s and land on %q", RefusalSourcesAmbiguous, prev.url, s.url, version, k)
+		}
+		seen[k] = s
+	}
 	return out, nil
+}
+
+// disableSourceVersionFilter exists for the ablation test only: it turns the
+// version filter off so a test can prove it is what keeps the wrong entry out.
+var disableSourceVersionFilter bool
+
+// sourceVersionsRE is the grammar artifact's Ver.Satisfies reads, which is the
+// one dependency constraints use: alternatives joined by `||`, each a
+// comparator (`^ ~ = >= <= > <` or none) with a version, optionally followed by
+// further `<`/`>` comparators (">=2.12<3"), or `*`. It must stay the schema's
+// `sourceVersions` pattern.
+const sourceVersionsRE = `^\s*(\*|(>=|<=|>|<|\^|~|=)?\s*[0-9][0-9A-Za-z]*([._+-][0-9A-Za-z]+)*)(\s*(>=|<=|>|<)\s*[0-9][0-9A-Za-z]*([._+-][0-9A-Za-z]+)*)*(\s*\|\|\s*(\*|(>=|<=|>|<|\^|~|=)?\s*[0-9][0-9A-Za-z]*([._+-][0-9A-Za-z]+)*)(\s*(>=|<=|>|<)\s*[0-9][0-9A-Za-z]*([._+-][0-9A-Za-z]+)*)*)*\s*$`
+
+var sourceVersionsPattern = regexp.MustCompile(sourceVersionsRE)
+
+// checkSourceVersions refuses a `versions:` that is not a constraint of the
+// dependency grammar. artifact's Satisfies is lenient (garbage reads as a
+// version with no digits), so an unchecked typo would silently select nothing or
+// everything.
+func checkSourceVersions(v any) (string, error) {
+	s, ok := v.(string)
+	if !ok {
+		return "", fmt.Errorf("versions must be a string constraint such as \"^2.12\", got %T", v)
+	}
+	if !sourceVersionsPattern.MatchString(s) {
+		return "", fmt.Errorf("versions %q is not a version constraint (want e.g. ^2.12, >=2.12<3, =2.11.4, or alternatives joined by ||)", s)
+	}
+	return strings.TrimSpace(s), nil
 }
 
 // hex64 is a lowercase SHA-256 in hex, which is the only shape a pinned

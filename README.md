@@ -398,6 +398,29 @@ sources = [
 ]
 ```
 
+`versions` is optional and is the version twin of `platforms`: a constraint on
+the version of THIS package being built, in the grammar dependencies use (`^2.12`,
+`>=2.12<3`, `=2.11.4`, alternatives joined by `||`). An entry with `versions` is
+fetched only when the version being built satisfies it, and an entry without it
+applies to every version. Filters combine: an entry is fetched when its
+platforms AND its versions both match. A constraint that does not parse is
+refused when the recipe is loaded. If any entry carries `versions` and none holds
+for the version being built, the build is refused (`SOURCES-VERSION-UNCOVERED`,
+naming the version); so a source needed by only some versions still wants an
+entry that covers the others. Two entries that both hold for a version and land
+on the same `dest` (and, for a plain file, the same file name) are refused as
+`SOURCES-AMBIGUOUS` when either one is version-restricted. `zpkb sources`,
+`--source-dir` and provenance see only the selected entries.
+
+```hcl
+sources = [
+  { url = "https://github.com/lz4/lz4/archive/0015e74e....tar.gz", sha256 = "...",
+    dest = "lib/lz4", "strip-components" = 1, versions = "<2.12" },
+  { url = "https://github.com/lz4/lz4/archive/7683d53a....tar.gz", sha256 = "...",
+    dest = "lib/lz4", "strip-components" = 1, versions = ">=2.12" },
+]
+```
+
 A plain file never overwrites a file already in the build directory. Sources
 are fetched after `distributable`, in the order listed, and each lands in the
 build's provenance as a material (URI and SHA-256) after the main source.
