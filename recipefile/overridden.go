@@ -9,6 +9,7 @@ import (
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/pantry"
+	"github.com/go-zpkg/zpkb/pantry/hcl"
 	"gopkg.in/yaml.v3"
 )
 
@@ -68,13 +69,19 @@ func overridden(set *logical.Set, project string, b []byte, name string) (*pantr
 		// Through artifact, the same converter the client uses: a second reading
 		// of one format is two opinions about what a recipe means.
 		var err error
-		if y, err = artifact.HCLToYAML(b, name); err != nil {
+		if y, err = hcl.ToYAML(b, name); err != nil {
 			return nil, nil, err
 		}
 	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(y, &doc); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", name, err)
+	}
+	if doc == nil {
+		// An empty file decodes to a nil map, and an operation writes into the
+		// map it is given: without this, an empty recipe plus an override is a
+		// panic (assignment to a nil map) rather than an answer.
+		doc = map[string]any{}
 	}
 	res, err := set.ApplyTo(project, doc)
 	if err != nil {
@@ -239,7 +246,7 @@ func sideDoc(dir, project string) (map[string]any, bool, error) {
 		}
 		y := b
 		if filepath.Ext(n) == ".hcl" {
-			if y, err = artifact.HCLToYAML(b, n); err != nil {
+			if y, err = hcl.ToYAML(b, n); err != nil {
 				return nil, false, fmt.Errorf("%s/%s: %w", project, n, err)
 			}
 		}

@@ -38,7 +38,7 @@ func ParseWithDoc(src []byte, filename string) (*pantry.Recipe, map[string]any, 
 	// Keeping a second converter here would be two readings of one format,
 	// and the day they disagreed the factory and the installer would build
 	// different things from the same recipe.
-	y, err := artifact.HCLToYAML(src, filename)
+	y, err := ToYAML(src, filename)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -49,5 +49,8 @@ func ParseWithDoc(src []byte, filename string) (*pantry.Recipe, map[string]any, 
 // a package.yml decodes to. It is artifact's reading, re-exported so a caller
 // here need not know where the parser lives.
 func ToMap(src []byte, filename string) (map[string]any, error) {
+	if err := DuplicateKeys(src, filename); err != nil {
+		return nil, err
+	}
 	return artifact.HCLToMap(src, filename)
 }
