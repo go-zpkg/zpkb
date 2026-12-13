@@ -8,10 +8,26 @@ import (
 	"testing"
 )
 
-func TestWithOverridesFieldWithoutAnchorAppends(t *testing.T) {
-	got := withOverridesField("a = 1\n", "none")
-	if got != "a = 1\noverrides        = \"none\"\n" {
-		t.Errorf("got %q", got)
+func TestWithOverridesFieldWithoutAnchorIsRefused(t *testing.T) {
+	got, err := withOverridesField("a = 1\n", "none")
+	if err == nil || !strings.Contains(err.Error(), "LOCK-OVERRIDES-ANCHOR") || got != "" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	ok, err := withOverridesField("a = 1\npinned           = true\n", "none")
+	if err != nil || ok != "a = 1\noverrides        = \"none\"\npinned           = true\n" {
+		t.Errorf("got %q, %v", ok, err)
+	}
+}
+
+func TestLockRefusesALayoutWithoutTheAnchor(t *testing.T) {
+	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
+	old := lockRenderer
+	lockRenderer = func(lockDoc) string { return "lockfile_version = 1\n" }
+	defer func() { lockRenderer = old }()
+	var out, errb bytes.Buffer
+	code := runLock([]string{"--recipe-dir", p, "--platform", "linux/x86-64", "lib.org"}, &out, &errb)
+	if code != 2 || !strings.Contains(errb.String(), "LOCK-OVERRIDES-ANCHOR") || out.Len() != 0 {
+		t.Errorf("code=%d err=%q out=%q", code, errb.String(), out.String())
 	}
 }
 

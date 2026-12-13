@@ -16,6 +16,10 @@ import (
 // different question and is refused.
 const lockOverridesNone = "none"
 
+// lockRenderer renders the lock text; a seam so a test can force a layout
+// without the `pinned` anchor.
+var lockRenderer = renderLock
+
 // lockOverridesValue is the header value for a set: its digest, or "none".
 func lockOverridesValue(s *logical.Set) string {
 	if d := s.Digest(); d != "" {
@@ -29,14 +33,16 @@ func lockOverridesValue(s *logical.Set) string {
 // go-zpkg/artifact, which ignores keys it does not know (the same bar the
 // `pinned` key used), so the line costs no reader a thing; lockfile_version is
 // not bumped.
-func withOverridesField(rendered, value string) string {
+//
+// A rendering without the `pinned` anchor is refused (LOCK-OVERRIDES-ANCHOR),
+// never patched: an unexpected lock shape must not be written silently.
+func withOverridesField(rendered, value string) (string, error) {
 	const anchor = "\npinned           = "
-	line := fmt.Sprintf("\noverrides        = %q", value)
-	if out := strings.Replace(rendered, anchor, line+anchor, 1); out != rendered {
-		return out
+	before, after, found := strings.Cut(rendered, anchor)
+	if !found {
+		return "", fmt.Errorf("LOCK-OVERRIDES-ANCHOR: the rendered lock has no %q line to place the overrides header before; the lock layout changed", strings.TrimSpace(anchor))
 	}
-	// An unexpected layout: append to the header rather than lose the fact.
-	return rendered + strings.TrimPrefix(line, "\n") + "\n"
+	return before + fmt.Sprintf("\noverrides        = %q", value) + anchor + after, nil
 }
 
 // lockOverridesOf reads the `overrides` header of a lock file: ("", false) when

@@ -143,6 +143,15 @@ Fix: pass the same `--overrides` directory the lock was written with, or omit it
 for a lock that says `none`; or regenerate the lock with `zpkb lock`. A lock
 without an `overrides` header predates the field and is not judged.
 
+## LOCK-OVERRIDES-ANCHOR
+
+`zpkb lock` exits 2 and writes nothing when the lock it rendered has no
+`pinned` line to place the `overrides` header before. The lock layout is owned
+by go-zpkg/artifact; an unexpected shape is refused, never patched silently.
+
+Fix: update zpkb and artifact to matching versions, and report the layout
+change if both are current.
+
 ## LOCK-TAG-MISMATCH
 
 `zpkb factory` refuses a pin whose lock tag does not derive to the pinned

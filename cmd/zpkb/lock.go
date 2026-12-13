@@ -160,7 +160,12 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 		Pins:      pins,
 	}
 	b := strings.Builder{}
-	b.WriteString(withOverridesField(renderLock(doc), lockOverridesValue(lset)))
+	withOv, err := withOverridesField(lockRenderer(doc), lockOverridesValue(lset))
+	if err != nil {
+		fmt.Fprintf(stderr, "lock: %v\n", err)
+		return 2
+	}
+	b.WriteString(withOv)
 
 	for _, u := range unresolved {
 		fmt.Fprintf(stderr, "lock: unresolved: %s\n", u)
