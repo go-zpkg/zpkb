@@ -77,6 +77,12 @@ func overridden(set *logical.Set, project string, b []byte, name string) (*pantr
 	if err := yaml.Unmarshal(y, &doc); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", name, err)
 	}
+	if doc == nil {
+		// An empty file decodes to a nil map, and an operation writes into the
+		// map it is given: without this, an empty recipe plus an override is a
+		// panic (assignment to a nil map) rather than an answer.
+		doc = map[string]any{}
+	}
 	res, err := set.ApplyTo(project, doc)
 	if err != nil {
 		return nil, res, err

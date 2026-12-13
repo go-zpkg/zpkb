@@ -1,6 +1,7 @@
 package recipefile
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -38,6 +39,30 @@ edits   = [{ path = "provides", set = ["bin/x"] }]
 `)
 	_, err := LoadOverridden(set, pantry, "x.org")
 	wantRepeated(t, err)
+}
+
+// An empty recipe plus an override used to panic (assignment to a nil map in
+// logical.set). It must come back as a value or an error, never a crash, and
+// the override's edit must have landed in the document.
+func TestLoadOverriddenOnAnEmptyRecipeDoesNotPanic(t *testing.T) {
+	for _, name := range []string{"package.yml", "package.hcl"} {
+		t.Run(name, func(t *testing.T) {
+			pantry := t.TempDir()
+			writeRecipe(t, pantry, "x.org", name, "")
+			set := setFrom(t, `
+project = "x.org"
+why     = "w"
+edits   = [{ path = "provides", set = ["bin/x"] }]
+`)
+			r, _, err := LoadOverriddenReporting(set, pantry, "x.org")
+			if err != nil {
+				t.Fatalf("an empty recipe plus an override must load: %v", err)
+			}
+			if got := fmt.Sprint(r.Provides); got != "[bin/x]" {
+				t.Fatalf("provides = %s, want [bin/x] (the override's edit)", got)
+			}
+		})
+	}
 }
 
 func TestLoadMergedRefusesARepeatedKeyOnEitherSide(t *testing.T) {

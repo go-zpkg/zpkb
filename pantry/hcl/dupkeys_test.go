@@ -22,6 +22,10 @@ func TestDuplicateObjectKeyIsRefused(t *testing.T) {
 		"identifier keys": "provides = [\"bin/x\"]\nbuild {\n  env = { A = \"1\", A = \"2\" }\n}\n",
 		"nested object":   "build {\n  env = { OUTER = { k = 1, k = 2 } }\n}\n",
 		"in a list":       "x = [{ a = 1, a = 2 }]\n",
+		// HCL converts a number key to a string: these are repeats too.
+		"numeric key twice":      "x = { 1 = \"a\", 1 = \"b\" }\n",
+		"number and its string":  "x = { 1.27 = \"a\", \"1.27\" = \"b\" }\n",
+		"integer and its string": "x = { 1 = \"a\", \"1\" = \"b\" }\n",
 	} {
 		src := []byte(src)
 		err := DuplicateKeys(src, "package.hcl")

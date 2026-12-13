@@ -8,6 +8,7 @@ import (
 	hcllib "github.com/hashicorp/hcl/v2"
 	"github.com/hashicorp/hcl/v2/hclsyntax"
 	"github.com/zclconf/go-cty/cty"
+	"github.com/zclconf/go-cty/cty/convert"
 
 	"github.com/go-zpkg/artifact"
 )
@@ -75,10 +76,14 @@ func repeatedKeys(obj *hclsyntax.ObjectConsExpr, filename string) []string {
 // constantKey reads the key of an object item when it needs no variable.
 func constantKey(e hclsyntax.Expression) (string, bool) {
 	v, diags := e.Value(nil)
-	if diags.HasErrors() || !v.IsKnown() || v.IsNull() || v.Type() != cty.String {
+	// HCL turns every object key into a string (ObjectConsExpr.Value converts
+	// with convert.Convert(key, cty.String)), so `1` and "1", or 1.27 and
+	// "1.27", are ONE key. Compare after the same conversion.
+	s, err := convert.Convert(v, cty.String)
+	if diags.HasErrors() || err != nil || !s.IsKnown() || s.IsNull() {
 		return "", false
 	}
-	return v.AsString(), true
+	return s.AsString(), true
 }
 
 // ToYAML is artifact.HCLToYAML behind the duplicate-key refusal: every reader
