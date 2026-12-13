@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"strings"
 
 	"github.com/go-zpkg/artifact"
@@ -20,9 +21,12 @@ const lockOverridesNone = "none"
 // without the `pinned` anchor.
 var lockRenderer = renderLock
 
-// lockOverridesValue is the header value for a set: its digest, or "none".
-func lockOverridesValue(s *logical.Set) string {
-	if d := s.Digest(); d != "" {
+// lockOverridesValue is the header value for a set seen from a closure: the
+// digest of the overrides of the closure's projects, or "none" when no project
+// of it is overridden. Overrides of projects outside the closure are not part
+// of what produced the lock and must not move it.
+func lockOverridesValue(s *logical.Set, closure []string) string {
+	if d := s.DigestOf(closure); d != "" {
 		return d
 	}
 	return lockOverridesNone
@@ -46,7 +50,9 @@ func withOverridesField(rendered, value string) (string, error) {
 }
 
 // lockOverridesOf reads the `overrides` header of a lock file: ("", false) when
-// the file has none.
+// the file has none. A header that is present but empty or not a string is an
+// error (LOCK-OVERRIDES-MALFORMED), not an absence: treating it as one would
+// switch the check off for a lock that says it was written with overrides.
 func lockOverridesOf(path string) (string, bool, error) {
 	src, err := osReadFile(path)
 	if err != nil {
@@ -56,8 +62,48 @@ func lockOverridesOf(path string) (string, bool, error) {
 	if err != nil {
 		return "", false, err
 	}
-	v, ok := m["overrides"].(string)
-	return v, ok && v != "", nil
+	raw, present := m["overrides"]
+	if !present {
+		return "", false, nil
+	}
+	v, ok := raw.(string)
+	if !ok || v == "" {
+		return "", false, fmt.Errorf("LOCK-OVERRIDES-MALFORMED: %s has an `overrides` header that is %s; it must be \"none\" or a \"sha256:...\" digest", path, describeOverridesValue(raw))
+	}
+	return v, true, nil
+}
+
+func describeOverridesValue(raw any) string {
+	if s, ok := raw.(string); ok && s == "" {
+		return "an empty string"
+	}
+	return fmt.Sprintf("not a string (%T)", raw)
+}
+
+// checkOverridesDir refuses an --overrides directory that does not exist: a
+// mistyped path would otherwise read as "no overrides", and a lock written
+// with them would then be judged against nothing. "" means no overrides.
+func checkOverridesDir(dir string) error {
+	if dir == "" {
+		return nil
+	}
+	fi, err := os.Stat(dir)
+	if err != nil {
+		return fmt.Errorf("LOCK-OVERRIDES-DIR: --overrides %q cannot be read (%v); omit --overrides to lock without overrides", dir, err)
+	}
+	if !fi.IsDir() {
+		return fmt.Errorf("LOCK-OVERRIDES-DIR: --overrides %q is not a directory", dir)
+	}
+	return nil
+}
+
+// closureOfLock is the projects a lock pins: what the check resolves again.
+func closureOfLock(pins []lockedPin) []string {
+	out := make([]string, 0, len(pins))
+	for _, p := range pins {
+		out = append(out, p.Project)
+	}
+	return out
 }
 
 // checkLockOverrides refuses a --check made against other overrides than the
@@ -66,9 +112,13 @@ func lockOverridesOf(path string) (string, bool, error) {
 // It returns 0 when the check may go on, else the exit code (2).
 //
 // A lock without the field behaves as it always did: nothing is judged.
-func checkLockOverrides(path, overridesDir string, stderr io.Writer) int {
+func checkLockOverrides(path, overridesDir string, pins []lockedPin, stderr io.Writer) int {
 	was, has, err := lockOverridesOf(path)
 	if err != nil {
+		fmt.Fprintln(stderr, "lock:", err)
+		return 2
+	}
+	if err := checkOverridesDir(overridesDir); err != nil {
 		fmt.Fprintln(stderr, "lock:", err)
 		return 2
 	}
@@ -80,7 +130,9 @@ func checkLockOverrides(path, overridesDir string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "lock:", err)
 		return 2
 	}
-	now := lockOverridesValue(lset)
+	// The lock's own pins are its closure: the digest was taken over exactly
+	// these projects when it was written.
+	now := lockOverridesValue(lset, closureOfLock(pins))
 	if was == now {
 		return 0
 	}

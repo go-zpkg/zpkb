@@ -135,13 +135,32 @@ without `-sources` removes the old sidecar.
 `zpkb lock --check` exits 2, before it re-resolves anything, when the lock's
 `overrides` header differs from the overrides the check was given
 (`--overrides` / `OVERRIDES`). The header is `sha256:<hex>` over the logical
-overrides the lock was written with (project names and file bytes; independent
-of file order, path and mtime), or `none` for a lock written without
-overrides. The message names both values.
+overrides of the projects the lock pins (project names and parsed operations;
+overrides of other projects, comments, layout and `why` texts do not enter;
+independent of file order, path and mtime), or `none` for a lock written
+without overrides, or with none touching its closure. The message names both
+values.
 
 Fix: pass the same `--overrides` directory the lock was written with, or omit it
 for a lock that says `none`; or regenerate the lock with `zpkb lock`. A lock
 without an `overrides` header predates the field and is not judged.
+
+## LOCK-OVERRIDES-DIR
+
+`zpkb lock` and `zpkb lock --check` exit 2 when `--overrides` (or `OVERRIDES`)
+names a path that cannot be read or is not a directory. A mistyped path would
+otherwise read as "no overrides". An empty value still means none.
+
+Fix: correct the path, or omit `--overrides`.
+
+## LOCK-OVERRIDES-MALFORMED
+
+`zpkb lock --check` exits 2 when the lock has an `overrides` header that is
+empty or not a string. Treating it as absent would switch the check off for a
+lock that claims it was written with overrides.
+
+Fix: regenerate the lock with `zpkb lock`, or delete the header line if the lock
+predates the field.
 
 ## LOCK-OVERRIDES-ANCHOR
 

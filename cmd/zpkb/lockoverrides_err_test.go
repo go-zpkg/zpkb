@@ -45,7 +45,7 @@ func TestLockOverridesErrorPaths(t *testing.T) {
 		t.Error("an unparseable lock must be an error")
 	}
 	var errb bytes.Buffer
-	if code := checkLockOverrides(missing, "", &errb); code != 2 || !strings.Contains(errb.String(), "lock:") {
+	if code := checkLockOverrides(missing, "", nil, &errb); code != 2 || !strings.Contains(errb.String(), "lock:") {
 		t.Errorf("unreadable lock: code=%d err=%q", code, errb.String())
 	}
 	// A lock that carries the field, checked against overrides that do not parse.
@@ -55,7 +55,7 @@ func TestLockOverridesErrorPaths(t *testing.T) {
 	}
 	broken := ovDir(t, [][2]string{{"broken.hcl", "project \"x\" {\n"}})
 	errb.Reset()
-	if code := checkLockOverrides(with, broken, &errb); code != 2 || !strings.Contains(errb.String(), "lock:") {
+	if code := checkLockOverrides(with, broken, nil, &errb); code != 2 || !strings.Contains(errb.String(), "lock:") {
 		t.Errorf("unparseable overrides: code=%d err=%q", code, errb.String())
 	}
 }

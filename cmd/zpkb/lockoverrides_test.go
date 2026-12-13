@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
 
-func ovFile(project, why string) string {
-	return "project = \"" + project + "\"\nwhy = \"" + why + "\"\nedits = [{ path = \"a\", set = 1 }]\n"
+func ovFile(project, why string) string { return ovFileSet(project, why, 1) }
+
+func ovFileSet(project, why string, n int) string {
+	return "project = \"" + project + "\"\nwhy = \"" + why + "\"\nedits = [{ path = \"a\", set = " + strconv.Itoa(n) + ", why = \"" + why + "\" }]\n"
 }
 
 // ovDir writes name→body files into a fresh directory, in the order given.
@@ -64,10 +67,11 @@ func overridesLine(s string) string {
 
 func TestLockOverridesDigest(t *testing.T) {
 	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
-	a := ovDir(t, [][2]string{{"x.hcl", ovFile("x.org", "one")}, {"y.hcl", ovFile("y.org", "two")}})
+	// lib.org is the locked project; y.org is outside its closure.
+	a := ovDir(t, [][2]string{{"x.hcl", ovFile("lib.org", "one")}, {"y.hcl", ovFile("y.org", "two")}})
 	// Same content, other directory, other file names, created in the other order.
-	a2 := ovDir(t, [][2]string{{"b-y.hcl", ovFile("y.org", "two")}, {"a-x.hcl", ovFile("x.org", "one")}})
-	b := ovDir(t, [][2]string{{"x.hcl", ovFile("x.org", "CHANGED")}, {"y.hcl", ovFile("y.org", "two")}})
+	a2 := ovDir(t, [][2]string{{"b-y.hcl", ovFile("y.org", "two")}, {"a-x.hcl", ovFile("lib.org", "one")}})
+	b := ovDir(t, [][2]string{{"x.hcl", ovFileSet("lib.org", "one", 2)}, {"y.hcl", ovFile("y.org", "two")}})
 
 	lockA, textA := lockWith(t, p, a)
 	_, textA2 := lockWith(t, p, a2)
@@ -120,11 +124,84 @@ func TestLockOverridesDigest(t *testing.T) {
 	}
 }
 
+// One overrides directory is shared by every lock. An edit to a project the
+// lock does not pin, or to a comment or a `why`, must not fail its check; an
+// edit to an override of a pinned project must.
+func TestLockOverridesOutsideTheClosureDoNotMoveTheCheck(t *testing.T) {
+	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
+	base := ovDir(t, [][2]string{{"lib.hcl", ovFile("lib.org", "one")}, {"x.hcl", ovFile("x.org", "one")}})
+	lock, text := lockWith(t, p, base)
+	if !strings.Contains(text, `overrides        = "sha256:`) {
+		t.Fatalf("no digest:\n%s", text)
+	}
+	// An override of an unrelated project, edited and added.
+	other := ovDir(t, [][2]string{{"lib.hcl", ovFile("lib.org", "one")}, {"x.hcl", ovFileSet("x.org", "one", 7)}, {"z.hcl", ovFile("z.org", "new")}})
+	if code, _, e := checkWith(p, lock, other); code != 0 {
+		t.Errorf("an override outside the closure moved the check: code=%d err=%q", code, e)
+	}
+	// A comment, a layout change and a new `why` on the pinned project's override.
+	pretty := ovDir(t, [][2]string{{"lib.hcl", "# why we patch lib\n\n" + ovFile("lib.org", "a better reason")}})
+	if code, _, e := checkWith(p, lock, pretty); code != 0 {
+		t.Errorf("a comment/why edit moved the check: code=%d err=%q", code, e)
+	}
+	// An operand of the pinned project's override.
+	changed := ovDir(t, [][2]string{{"lib.hcl", ovFileSet("lib.org", "one", 2)}, {"x.hcl", ovFile("x.org", "one")}})
+	if code, _, e := checkWith(p, lock, changed); code != 2 || !strings.Contains(e, "LOCK-OVERRIDES-MISMATCH") {
+		t.Errorf("an edited operand passed: code=%d err=%q", code, e)
+	}
+	// Overrides that touch nothing in the closure read as none.
+	unrelated := ovDir(t, [][2]string{{"x.hcl", ovFile("x.org", "one")}})
+	_, textNone := lockWith(t, p, unrelated)
+	if !strings.Contains(textNone, `overrides        = "none"`) {
+		t.Errorf("overrides outside the closure must read as none:\n%s", textNone)
+	}
+}
+
+// A mistyped --overrides must not read as "no overrides".
+func TestLockRefusesAMissingOverridesDirectory(t *testing.T) {
+	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
+	lock, _ := lockWith(t, p, ovDir(t, [][2]string{{"lib.hcl", ovFile("lib.org", "one")}}))
+	missing := filepath.Join(t.TempDir(), "nope")
+	file := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(file, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, d := range []string{missing, file} {
+		if code, _, e := checkWith(p, lock, d); code != 2 || !strings.Contains(e, "LOCK-OVERRIDES-DIR") {
+			t.Errorf("check with %q: code=%d err=%q", d, code, e)
+		}
+		var out, errb bytes.Buffer
+		code := runLock([]string{"--recipe-dir", p, "--platform", "linux/x86-64", "--overrides", d, "lib.org"}, &out, &errb)
+		if code != 2 || !strings.Contains(errb.String(), "LOCK-OVERRIDES-DIR") || out.Len() != 0 {
+			t.Errorf("write with %q: code=%d err=%q", d, code, errb.String())
+		}
+	}
+}
+
+// A header that is present but empty or not a string must not switch the check off.
+func TestLockRefusesAMalformedOverridesHeader(t *testing.T) {
+	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
+	_, text := lockWith(t, p, "")
+	for _, repl := range []string{`overrides        = ""`, `overrides        = 7`, `overrides        = ["none"]`} {
+		bad := strings.Replace(text, `overrides        = "none"`, repl, 1)
+		if bad == text {
+			t.Fatalf("no header to replace:\n%s", text)
+		}
+		path := filepath.Join(t.TempDir(), "bad.hcl")
+		if err := os.WriteFile(path, []byte(bad), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code, out, e := checkWith(p, path, ""); code != 2 || !strings.Contains(e, "LOCK-OVERRIDES-MALFORMED") || strings.Contains(out, "none moved") {
+			t.Errorf("%s: code=%d out=%q err=%q", repl, code, out, e)
+		}
+	}
+}
+
 // A lock written before the field existed is not judged, with or without
 // overrides: today's behaviour.
 func TestLockWithoutOverridesFieldBehavesAsBefore(t *testing.T) {
 	p, _ := lockbed(t, map[string]string{"lib.org": lockableRecipe})
-	a := ovDir(t, [][2]string{{"x.hcl", ovFile("x.org", "one")}})
+	a := ovDir(t, [][2]string{{"x.hcl", ovFile("lib.org", "one")}})
 	_, text := lockWith(t, p, a)
 	var old []string
 	for _, l := range strings.Split(text, "\n") {

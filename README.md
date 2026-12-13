@@ -883,11 +883,16 @@ changed.
 
 **A lock says which overrides produced it.** `zpkb lock --overrides <dir>`
 writes `overrides = "sha256:<hex>"` in the header: a digest over the logical
-overrides (`*.hcl`) in effect — each project name and the sha256 of its file's
-bytes, in project order. It does not depend on directory listing order, on the
-spelling of the path, on file names or on mtimes; a comment edited inside an
-override does move it. A lock written **without** overrides says
-`overrides = "none"`. `--check` compares it **before** the spec diff and, when
+overrides (`*.hcl`) in effect **for the projects the lock pins** — each such
+project's name and its parsed operations, in project order. An override of a
+project outside the lock's closure does not enter, so one shared overrides
+directory does not fail every lock's check on an unrelated edit; comments,
+layout and `why` texts do not enter either, only the paths, verbs and operands
+that change a recipe. It does not depend on directory listing order, on the
+spelling of the path, on file names or on mtimes. A lock written **without**
+overrides (or with none that touch its closure) says `overrides = "none"`. A
+mistyped `--overrides` directory is refused (`LOCK-OVERRIDES-DIR`), as is an
+empty or non-string header (`LOCK-OVERRIDES-MALFORMED`). `--check` compares it **before** the spec diff and, when
 it differs from the overrides given to the check, exits **2** with
 `LOCK-OVERRIDES-MISMATCH`, naming both values and the flag to pass (see
 [docs/refusal-codes.md](docs/refusal-codes.md)) — a spec that moved because

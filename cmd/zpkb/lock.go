@@ -98,7 +98,7 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		// BEFORE the spec diff: see checkLockOverrides.
-		if code := checkLockOverrides(*check, *overridesDir, stderr); code != 0 {
+		if code := checkLockOverrides(*check, *overridesDir, want.Pins, stderr); code != 0 {
 			return code
 		}
 		return checkLock(want, want.Roots, *pantryDir, *overlayDir, *overridesDir, want.Platform, stdout, stderr)
@@ -122,6 +122,10 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 				"stops there — it would be read as a project. Put flags before the projects.\n", a)
 			return 2
 		}
+	}
+	if err := checkOverridesDir(*overridesDir); err != nil {
+		fmt.Fprintln(stderr, "lock:", err)
+		return 2
 	}
 	lset, err := logical.LoadDir(*overridesDir)
 	if err != nil {
@@ -160,7 +164,7 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 		Pins:      pins,
 	}
 	b := strings.Builder{}
-	withOv, err := withOverridesField(lockRenderer(doc), lockOverridesValue(lset))
+	withOv, err := withOverridesField(lockRenderer(doc), lockOverridesValue(lset, closureOfLock(pins)))
 	if err != nil {
 		fmt.Fprintf(stderr, "lock: %v\n", err)
 		return 2
