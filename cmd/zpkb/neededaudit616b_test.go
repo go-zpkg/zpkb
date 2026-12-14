@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/go-zpkg/zpkb/build"
+	"github.com/go-zpkg/zpkb/pantry"
 )
 
 // patchDyn rewrites entry i (counted from the first DT_NEEDED) of the dynamic
@@ -118,14 +119,16 @@ func TestIsSharedObjectOfAMissingPath(t *testing.T) {
 }
 
 func TestWhoProvidesMissingStore(t *testing.T) {
+	defer panicIsFailure(t)
 	if got := whoProvides("libfoo.so.1", filepath.Join(t.TempDir(), "absent"), nil, nil); got == "" {
 		t.Error("a missing store must be reported, not read as empty")
 	}
 }
 
 func TestAuditNeededOfNoInstallIsClean(t *testing.T) {
+	defer panicIsFailure(t)
 	f := &factory{requireDeclaredNeeded: true}
-	if err := f.auditNeededOf(nil, "app", build.Result{}); err != nil {
+	if err := f.auditNeededOf(&pantry.Recipe{}, "app", build.Result{}); err != nil {
 		t.Errorf("empty Install: %v", err)
 	}
 }

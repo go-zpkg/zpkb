@@ -81,10 +81,10 @@ func isSharedObject(path string) bool {
 	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
 		return false
 	}
-	f, err := os.Open(path)
-	if err != nil {
-		return false // regular but unreadable (permissions): provides nothing
-	}
+	// A regular file that cannot be opened (permissions) leaves f nil: every
+	// method of a nil *os.File fails with ErrInvalid, so the read below leaves
+	// the header zeroed and refuses it, and no separate guard is needed.
+	f, _ := os.Open(path)
 	defer f.Close()
 	var h [18]byte
 	io.ReadFull(f, h[:]) // a short read leaves zero bytes, which are not "\x7fELF"

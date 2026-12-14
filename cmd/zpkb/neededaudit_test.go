@@ -51,12 +51,14 @@ func TestProvidedSonames(t *testing.T) {
 }
 
 func TestElfNeeded(t *testing.T) {
+	defer panicIsFailure(t)
 	dir := t.TempDir()
 	if _, _, err := elfNeeded(filepath.Join(dir, "absent")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("absent file must report the open error itself: %v", err)
 	}
 	putFile(t, filepath.Join(dir, "statfail"), "\x7fELF")
 	old := statOpenFile
+	t.Cleanup(func() { statOpenFile = old })
 	statOpenFile = func(*os.File) (fs.FileInfo, error) { return nil, errors.New("stat boom") }
 	if _, isELF, err := elfNeeded(filepath.Join(dir, "statfail")); err == nil || isELF || !strings.Contains(err.Error(), "stat boom") {
 		t.Errorf("a failing stat must be reported: %v %v", isELF, err)
@@ -258,6 +260,7 @@ func TestTheFactoryFailsAnUndeclaredNeeded(t *testing.T) {
 }
 
 func TestDeclaredRuntimeAndAuditOf(t *testing.T) {
+	defer panicIsFailure(t)
 	rec := &pantry.Recipe{Dependencies: map[string]any{"zlib.net": "^1"}}
 	tgt := target.Host()
 	d := declaredRuntime(rec, tgt, "1.0.0")

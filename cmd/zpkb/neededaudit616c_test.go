@@ -8,6 +8,16 @@ import (
 	"testing"
 )
 
+// panicIsFailure turns a panic of the code under test into an assertion
+// failure, so that a removed guard is caught by a test that says what the
+// guard was for and not by the luck of a crash (`defer panicIsFailure(t)`).
+func panicIsFailure(t *testing.T) {
+	t.Helper()
+	if r := recover(); r != nil {
+		t.Errorf("panic where a refusal or an empty answer was expected: %v", r)
+	}
+}
+
 // setPhdr64 writes a 64-bit field of the second program header (PT_DYNAMIC) of
 // a writeELFProgNeeded file: its p_offset is at +8, its p_filesz at +32.
 func setPhdr64(t *testing.T, path string, field int, val uint64) {
@@ -82,6 +92,37 @@ func TestIsSharedObjectShortAndForeignFiles(t *testing.T) {
 	}
 	if isSharedObject(text) {
 		t.Error("a text file is not a shared object")
+	}
+}
+
+// The class and type bytes of a shared object, with no ELF magic: refused.
+func TestIsSharedObjectWithoutMagicIsRefused(t *testing.T) {
+	h := make([]byte, 18)
+	h[5], h[16] = 1, 3 // would be ET_DYN of a little-endian ELF32
+	p := filepath.Join(t.TempDir(), "libfake.so.1")
+	if err := os.WriteFile(p, h, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if isSharedObject(p) {
+		t.Error("without the ELF magic nothing is a shared object")
+	}
+}
+
+// Only files named like a shared object provide a soname.
+func TestProvidedSonamesIgnoresFilesNotNamedLikeSharedObjects(t *testing.T) {
+	root := t.TempDir()
+	lib := filepath.Join(root, "lib")
+	if err := os.MkdirAll(lib, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeELFProgNeeded(t, filepath.Join(lib, "libreal.so.1"))
+	writeELFProgNeeded(t, filepath.Join(lib, "helper.bin")) // an ET_DYN too, but not a library name
+	set, err := providedSonames(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set["libreal.so.1"] || set["helper.bin"] {
+		t.Errorf("provided = %v", set)
 	}
 }
 

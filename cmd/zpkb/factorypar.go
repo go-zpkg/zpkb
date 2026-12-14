@@ -155,16 +155,13 @@ type projectEnv struct {
 // over upstream), or nil when it cannot be read: the audit then credits nothing
 // for p instead of guessing.
 func (env projectEnv) recipeOf(p string) *pantry.Recipe {
-	var r *pantry.Recipe
-	var err error
+	// The loaders return a nil recipe with every error (pantry.Parse never
+	// returns a partial one), so the error needs no second guard here.
 	if env.overlayDir != "" {
-		r, err = recipefile.LoadMerged(env.logical, env.overlayDir, env.pantryDir, p)
-	} else {
-		r, err = recipefile.LoadOverridden(env.logical, env.pantryDir, p)
+		r, _ := recipefile.LoadMerged(env.logical, env.overlayDir, env.pantryDir, p)
+		return r
 	}
-	if err != nil {
-		return nil
-	}
+	r, _ := recipefile.LoadOverridden(env.logical, env.pantryDir, p)
 	return r
 }
 
