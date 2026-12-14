@@ -76,17 +76,19 @@ func isImplicitSoname(s string) bool {
 // isSharedObject reports whether path (already resolved) is a regular file
 // whose ELF header says ET_DYN.
 func isSharedObject(path string) bool {
+	// Stat before open: a FIFO or a device must never be opened (an open of a
+	// FIFO blocks), and a missing path is not a shared object.
+	if fi, err := os.Stat(path); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
 	f, err := os.Open(path)
 	if err != nil {
-		return false
+		return false // regular but unreadable (permissions): provides nothing
 	}
 	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil || !fi.Mode().IsRegular() {
-		return false
-	}
 	var h [18]byte
-	if _, err := io.ReadFull(f, h[:]); err != nil || string(h[:4]) != "\x7fELF" {
+	io.ReadFull(f, h[:]) // a short read leaves zero bytes, which are not "\x7fELF"
+	if string(h[:4]) != "\x7fELF" {
 		return false
 	}
 	switch h[5] {
@@ -115,7 +117,7 @@ func providedSonames(root string) (map[string]bool, error) {
 		if n++; n > neededMaxEntries {
 			return fmt.Errorf("more than %d entries under %s", neededMaxEntries, root)
 		}
-		if d.IsDir() || !strings.Contains(d.Name(), ".so") {
+		if !strings.Contains(d.Name(), ".so") { // a directory is refused by isSharedObject
 			return nil
 		}
 		// Where a consumer puts libraries on its search path (publish.go's inLibDir).
@@ -124,11 +126,9 @@ func providedSonames(root string) (map[string]bool, error) {
 		}
 		target := p
 		if d.Type()&fs.ModeSymlink != 0 {
-			r, err := filepath.EvalSymlinks(p)
-			if err != nil {
-				return nil // dangling: provides nothing
-			}
-			if rel, err := filepath.Rel(real, r); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			// A dangling link gives r == "": isSharedObject("") is false.
+			r, _ := filepath.EvalSymlinks(p)
+			if rel, _ := filepath.Rel(real, r); rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 				return nil // resolves outside this prefix: another project's file
 			}
 			target = r

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-zpkg/zpkb/build"
@@ -40,8 +41,8 @@ func TestElfNeededRejectsMalformedDynamicTables(t *testing.T) {
 	t.Run("no DT_STRTAB", func(t *testing.T) {
 		p := mk("nostrtab")
 		patchDyn(t, p, 1, 1, 0x7000_0000, 0)
-		if _, _, err := elfNeeded(p); err == nil {
-			t.Error("a DT_NEEDED without a string table must be an error")
+		if _, _, err := elfNeeded(p); err == nil || !strings.Contains(err.Error(), "without DT_STRTAB") {
+			t.Errorf("a DT_NEEDED without a string table must say so: %v", err)
 		}
 	})
 	t.Run("name offset beyond DT_STRSZ", func(t *testing.T) {
@@ -79,8 +80,8 @@ func TestElfNeededRejectsMalformedDynamicTables(t *testing.T) {
 		if err := os.WriteFile(p, b, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := elfNeeded(p); err == nil {
-			t.Error("a name with no NUL before the end must be an error")
+		if _, _, err := elfNeeded(p); err == nil || !strings.Contains(err.Error(), "unterminated") {
+			t.Errorf("a name with no NUL before the end must say so: %v", err)
 		}
 	})
 	_ = dtStrtab
