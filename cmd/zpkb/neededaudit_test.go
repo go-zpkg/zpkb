@@ -293,9 +293,37 @@ func TestDeclaredRuntimeAndAuditOf(t *testing.T) {
 	}
 	f.seeded = false
 
-	if err := f.auditNeededOf(rec, "app", build.Result{Version: "1.0.0"}); err != nil {
-		t.Errorf("no install prefix, nothing to audit: %v", err)
+	f.requireDeclaredNeeded = true
+	errb.Reset()
+	if err := f.auditNeededOf(rec, "app", build.Result{Version: "1.0.0"}); err != nil || errb.Len() != 0 {
+		t.Errorf("no install prefix, nothing to audit: %v %q", err, errb.String())
 	}
+
+	// A declared project's own dependencies come with it: with no recipe
+	// source, or an unreadable recipe, nothing is credited and nothing panics.
+	trans := filepath.Join(store, "trans", "v1-aa")
+	writeELFNeeded(t, filepath.Join(trans, "bin", "x"), "libB.so.1")
+	writeELFNeeded(t, filepath.Join(store, "b.example", "v1-cc", "lib", "libB.so.1"))
+	recA := &pantry.Recipe{Dependencies: map[string]any{"a.example": "^1"}}
+	errb.Reset()
+	if err := f.auditNeededOf(recA, "trans", build.Result{Version: "1.0.0", Install: trans}); err == nil {
+		t.Errorf("recipeOf nil: b is not credited")
+	}
+	f.recipeOf = func(string) *pantry.Recipe { return nil }
+	if err := f.auditNeededOf(recA, "trans", build.Result{Version: "1.0.0", Install: trans}); err == nil {
+		t.Errorf("unreadable recipe: b is not credited")
+	}
+	f.recipeOf = func(p string) *pantry.Recipe {
+		if p == "a.example" {
+			return &pantry.Recipe{Dependencies: map[string]any{"b.example": "^1"}}
+		}
+		return nil
+	}
+	b := filepath.Join(store, "b.example", "v1-cc")
+	if err := f.auditNeededOf(recA, "trans", build.Result{Version: "1.0.0", Install: trans, BuildEnv: []moustache.Dep{{Project: "b.example", Path: b}}}); err != nil {
+		t.Errorf("a's own runtime dependency b brings libB: %v", err)
+	}
+	f.recipeOf = nil
 
 	f.requireDeclaredNeeded = true // a clean tree must pass even when fatal
 	clean := filepath.Join(store, "clean", "v1-aa")
