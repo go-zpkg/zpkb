@@ -703,18 +703,22 @@ type factory struct {
 	seeded bool // --seed-ledger: this pass builds from a seed
 	// requireDeclaredNeeded makes an undeclared DT_NEEDED a refusal, not a report.
 	requireDeclaredNeeded bool
-	tgt                   target.Target
-	host                  target.Target
-	osn                   string
-	arch                  string
-	platform              string
-	dist                  string
-	artifacts             string
-	glibc                 string
-	force                 bool
-	key                   *sign.Keypair
-	when                  time.Time
-	mirror                string // upstream dist to copy from, "" = build
+	// recipeOf reads another project's recipe as this run resolves it (set per
+	// project by processProject), so the NEEDED audit can follow a declared
+	// dependency's own runtime dependencies. nil: none are followed.
+	recipeOf  func(proj string) *pantry.Recipe
+	tgt       target.Target
+	host      target.Target
+	osn       string
+	arch      string
+	platform  string
+	dist      string
+	artifacts string
+	glibc     string
+	force     bool
+	key       *sign.Keypair
+	when      time.Time
+	mirror    string // upstream dist to copy from, "" = build
 	// requireOrigin turns `--mirror-from` into a PROMOTION: refuse any artifact
 	// whose source provenance does not prove the host toolchain was unused,
 	// and carry that verdict into the republished attestation rather than

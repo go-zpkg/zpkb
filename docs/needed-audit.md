@@ -3,14 +3,14 @@
 After a build, `zpkb factory` reads every ELF file under the install prefix and
 checks each `DT_NEEDED` soname. A soname is accepted when it is provided by:
 
-1. the artifact itself (a file of that name under its own prefix);
-2. the C library (`libc.so.6`, `libm`, `libdl`, `libpthread`, `librt`, `libutil`,
-   `libresolv`, `libnsl`, `libcrypt`, `libanl`, `libthread_db`, `libBrokenLocale`,
-   `libmvec`, `libnss_*`, the loader, the vdso, and musl's `libc.musl-*` /
-   `ld-musl-*`);
+1. the artifact itself (an ELF shared object of that name under its own `lib`
+   or `lib64`);
+2. the implicit roots: every soname `artifact.ImplicitSonameProject` names (the
+   C library, libm and friends, the loaders, libc++ ...), the vdso, and musl's
+   `libc.musl-*` / `ld-musl-*`;
 3. a project in the recipe's **declared runtime dependencies** for the target
-   (`dependencies:` as `build.EvalLinkDepsAt` evaluates it), looked up in the
-   resolved prefixes of the build.
+   (`dependencies:` as `build.EvalLinkDepsAt` evaluates it) or in their
+   transitive runtime closure, looked up in the resolved prefixes of the build.
 
 Why: a consumer's install resolves its closure from the recipe's `dependencies`
 (not from the build's identity record, which is fixed before the build runs). A
@@ -57,7 +57,13 @@ A tree past a bound is refused with `BUILD-NEEDED-UNREADABLE`, not half-read:
 
 ## Limit
 
-Rule 3 reads the declared projects' **own** files. A soname that a declared
-project only depends on in turn is not seen, so a direct link against it is
-reported; declare it (a direct NEEDED is a direct dependency). This is why the
-default is a report.
+Rule 3 follows the declared projects' **transitive runtime closure** (each
+project's own `dependencies:` for the target), so a soname provided by a
+dependency of a dependency is not a finding. A project whose recipe cannot be
+loaded contributes only itself. "Provides" is a regular file, or a symlink that
+resolves inside the same prefix, that is an ELF shared object under a `lib` or
+`lib64` directory; a dangling symlink, a non-ELF file or a file under
+`share/doc` provides nothing. The ELF is read from `PT_DYNAMIC` as the loader
+does, so a binary stripped of its section headers is read, and one that cannot
+be read is `BUILD-NEEDED-UNREADABLE`, never "no NEEDED". The default stays a
+report.

@@ -33,22 +33,9 @@ func setCaps(t *testing.T) {
 	})
 }
 
-func TestIsLibcSoname(t *testing.T) {
-	for _, s := range []string{"libc.so.6", "libm.so.6", "ld-linux-x86-64.so.2", "linux-vdso.so.1", "libpthread.so.0", "libc.musl-x86_64.so.1", "libnss_dns.so.2"} {
-		if !isLibcSoname(s) {
-			t.Errorf("%s is the C library's", s)
-		}
-	}
-	for _, s := range []string{"libc++.so.1", "libz.so.1", "libstdc++.so.6", "libcrypto.so.3"} {
-		if isLibcSoname(s) {
-			t.Errorf("%s is not the C library's", s)
-		}
-	}
-}
-
 func TestProvidedSonames(t *testing.T) {
 	root := t.TempDir()
-	putFile(t, filepath.Join(root, "lib", "libz.so.1"), "x")
+	writeELFNeeded(t, filepath.Join(root, "lib", "libz.so.1"))
 	set, err := providedSonames(root)
 	if err != nil || !set["libz.so.1"] {
 		t.Fatalf("set=%v err=%v", set, err)
@@ -123,9 +110,9 @@ func TestProviderProject(t *testing.T) {
 func TestWhoProvides(t *testing.T) {
 	store := t.TempDir()
 	undeclared := filepath.Join(store, "libcxx.llvm.org", "v19.1.0-aa")
-	putFile(t, filepath.Join(undeclared, "lib", "libc++.so.1"), "x")
+	writeELFNeeded(t, filepath.Join(undeclared, "lib", "libc++.so.1"))
 	declaredDep := filepath.Join(store, "zlib.net", "v1.3-bb")
-	putFile(t, filepath.Join(declaredDep, "lib", "libz.so.1"), "x")
+	writeELFNeeded(t, filepath.Join(declaredDep, "lib", "libz.so.1"))
 	env := []moustache.Dep{
 		{Project: "zlib.net", Path: declaredDep},
 		{Project: "libcxx.llvm.org", Path: undeclared},
@@ -137,7 +124,7 @@ func TestWhoProvides(t *testing.T) {
 	}
 	// A build dependency outside the store is found only through the env.
 	outside := t.TempDir()
-	putFile(t, filepath.Join(outside, "lib", "libonly.so.1"), "x")
+	writeELFNeeded(t, filepath.Join(outside, "lib", "libonly.so.1"))
 	if got := whoProvides("libonly.so.1", store, []moustache.Dep{{Project: "only.example", Path: outside}}, nil); !strings.HasPrefix(got, "only.example (") {
 		t.Errorf("from the build env only: %q", got)
 	}
@@ -169,21 +156,21 @@ func TestAuditNeeded(t *testing.T) {
 	store := t.TempDir()
 	install := filepath.Join(store, "app.example", "v1-aa")
 	dep := filepath.Join(store, "zlib.net", "v1.3-bb")
-	cxx := filepath.Join(store, "libcxx.llvm.org", "v19-cc")
-	putFile(t, filepath.Join(dep, "lib", "libz.so.1"), "x")
-	putFile(t, filepath.Join(cxx, "lib", "libc++.so.1"), "x")
-	putFile(t, filepath.Join(install, "lib", "libself.so.1"), "x")
+	cxx := filepath.Join(store, "foo.example", "v19-cc")
+	writeELFNeeded(t, filepath.Join(dep, "lib", "libz.so.1"))
+	writeELFNeeded(t, filepath.Join(cxx, "lib", "libfoo.so.1"))
+	writeELFNeeded(t, filepath.Join(install, "lib", "libself.so.1"))
 	writeELFNeeded(t, filepath.Join(install, "bin", "ok"), "libc.so.6", "libself.so.1", "libz.so.1")
-	writeELFNeeded(t, filepath.Join(install, "bin", "bad"), "libc++.so.1", "libc++.so.1", "libz.so.1")
+	writeELFNeeded(t, filepath.Join(install, "bin", "bad"), "libfoo.so.1", "libfoo.so.1", "libz.so.1")
 	putFile(t, filepath.Join(install, "share", "notes.txt"), "plain")
-	env := []moustache.Dep{{Project: "zlib.net", Path: dep}, {Project: "libcxx.llvm.org", Path: cxx}}
+	env := []moustache.Dep{{Project: "zlib.net", Path: dep}, {Project: "foo.example", Path: cxx}}
 	declared := map[string]bool{"zlib.net": true}
 
-	got := auditNeeded(install, store, env, declared)
+	got := auditNeeded(install, store, env, declared, nil)
 	if len(got) != 1 {
 		t.Fatalf("want one finding (deduplicated), got %q", got)
 	}
-	for _, want := range []string{codeNeededUndeclared, "bin/bad", "libc++.so.1", "libcxx.llvm.org", "declare it", "disable the auto-detection"} {
+	for _, want := range []string{codeNeededUndeclared, "bin/bad", "libfoo.so.1", "foo.example", "declare it", "disable the auto-detection"} {
 		if !strings.Contains(got[0], want) {
 			t.Errorf("finding lacks %q: %s", want, got[0])
 		}
@@ -193,19 +180,19 @@ func TestAuditNeeded(t *testing.T) {
 	if err := os.Symlink(filepath.Join(install, "bin", "bad"), filepath.Join(install, "bin", "alias")); err != nil {
 		t.Fatal(err)
 	}
-	if got := auditNeeded(install, store, env, declared); len(got) != 1 {
+	if got := auditNeeded(install, store, env, declared, nil); len(got) != 1 {
 		t.Errorf("a symlink must not be audited twice: %q", got)
 	}
 
 	// Declaring the provider clears it.
-	if got := auditNeeded(install, store, env, map[string]bool{"zlib.net": true, "libcxx.llvm.org": true}); len(got) != 0 {
+	if got := auditNeeded(install, store, env, map[string]bool{"zlib.net": true, "foo.example": true}, nil); len(got) != 0 {
 		t.Errorf("declared: %q", got)
 	}
 }
 
 func TestAuditNeededRefusesWhatItCannotRead(t *testing.T) {
 	store := t.TempDir()
-	if got := auditNeeded(filepath.Join(store, "absent"), store, nil, nil); len(got) != 1 || !strings.Contains(got[0], codeNeededUnreadable) {
+	if got := auditNeeded(filepath.Join(store, "absent"), store, nil, nil, nil); len(got) != 1 || !strings.Contains(got[0], codeNeededUnreadable) {
 		t.Errorf("absent install: %q", got)
 	}
 	install := filepath.Join(store, "app", "v1-aa")
@@ -218,14 +205,14 @@ func TestAuditNeededRefusesWhatItCannotRead(t *testing.T) {
 
 	setCaps(t)
 	neededMaxEntries = 3 // the install fits (3 entries), the dependency does not
-	got := auditNeeded(install, store, env, map[string]bool{"dep": true})
+	got := auditNeeded(install, store, env, map[string]bool{"dep": true}, nil)
 	if len(got) != 1 || !strings.Contains(got[0], codeNeededUnreadable) || !strings.Contains(got[0], "declared dependency dep") {
 		t.Errorf("dependency past the cap: %q", got)
 	}
 	neededMaxEntries = 200000
 
 	putFile(t, filepath.Join(install, "bin", "broken"), "\x7fELF-truncated")
-	if got := auditNeeded(install, store, nil, nil); len(got) != 1 || !strings.Contains(got[0], "bin/broken") {
+	if got := auditNeeded(install, store, nil, nil, nil); len(got) != 1 || !strings.Contains(got[0], "bin/broken") {
 		t.Errorf("a malformed ELF must be refused, not skipped: %q", got)
 	}
 	if err := os.Remove(filepath.Join(install, "bin", "broken")); err != nil {
@@ -233,7 +220,7 @@ func TestAuditNeededRefusesWhatItCannotRead(t *testing.T) {
 	}
 
 	neededMaxFiles = 0
-	if got := auditNeeded(install, store, nil, nil); len(got) != 1 || !strings.Contains(got[0], "more than 0 files") {
+	if got := auditNeeded(install, store, nil, nil, nil); len(got) != 1 || !strings.Contains(got[0], "more than 0 files") {
 		t.Errorf("too many files: %q", got)
 	}
 	neededMaxFiles = 1_000_000
@@ -241,7 +228,7 @@ func TestAuditNeededRefusesWhatItCannotRead(t *testing.T) {
 	writeELFNeeded(t, filepath.Join(install, "bin", "e1"), "libc.so.6")
 	writeELFNeeded(t, filepath.Join(install, "bin", "e2"), "libc.so.6")
 	neededMaxELFs = 1
-	if got := auditNeeded(install, store, nil, nil); len(got) != 1 || !strings.Contains(got[0], "more than 1 ELF") {
+	if got := auditNeeded(install, store, nil, nil, nil); len(got) != 1 || !strings.Contains(got[0], "more than 1 ELF") {
 		t.Errorf("too many ELFs: %q", got)
 	}
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"debug/elf"
 	"fmt"
 	"io"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/config"
 	"github.com/go-zpkg/zpkb/moustache"
@@ -46,34 +48,92 @@ var (
 // so the contract is checked against that.
 //
 // A NEEDED soname resolves when it is provided by (1) the artifact itself, (2)
-// the C library, or (3) a project in the recipe's DECLARED runtime dependencies.
-// Limit, stated: (3) is the declared projects' OWN files; a soname a declared
-// project merely depends on in turn is not seen, so such a direct link is
-// reported and is fixed by declaring it (a direct NEEDED is a direct dependency).
+// an implicit root — the loader and the C library, libc++ and friends, which a
+// consumer's CompleteClosure brings without a declaration — or (3) a project in
+// the recipe's DECLARED runtime dependencies, or in THEIR runtime dependencies
+// in turn (a consumer installs the whole closure, so a soname a declared
+// project brings is there).
+//
+// "Provides" is a file a loader could open: a regular ELF shared object in a
+// library directory, or a symlink that resolves to one INSIDE the same prefix.
+// A name alone is not enough (a dangling symlink, a file under share/doc).
 //
 // Report by default, fatal with --require-declared-needed — the same two-step
 // as `zpkb builder --require-sonames`: a fleet that has never been audited
 // cannot be turned red in one commit.
 
-// libcSonamePattern is the glibc/musl ABI set: the libraries the C library
-// project provides. The loader, vdso and the libc.so family.
-var libcSonamePattern = regexp.MustCompile(`^(ld-linux.*\.so.*|ld-musl-.*\.so.*|linux-vdso\.so\.1|linux-gate\.so\.1|libc\.so\.[0-9]+|libc\.musl-.*\.so.*|lib(m|dl|pthread|rt|util|resolv|nsl|crypt|anl|BrokenLocale|thread_db|mvec|nss_[a-z]+)\.so\.[0-9]+)$`)
+// pseudoSoname is what no project provides and artifact's implicit table does
+// not list: the kernel's vdso names and the musl loader/libc.
+var pseudoSoname = regexp.MustCompile(`^(linux-vdso\.so\.1|linux-gate\.so\.1|ld-musl-.*\.so.*|libc\.musl-.*\.so.*)$`)
 
-func isLibcSoname(s string) bool { return libcSonamePattern.MatchString(s) }
+// isImplicitSoname is true for a soname nobody has to declare. The set of
+// implicit roots is artifact's (ImplicitSonameProject), the same one a consumer
+// completes its closure with, so audit and consumer cannot disagree.
+func isImplicitSoname(s string) bool {
+	return artifact.ImplicitSonameProject(s) != "" || pseudoSoname.MatchString(s)
+}
 
-// providedSonames is the set of file names under root (symlinks included, so a
-// `libfoo.so.1 -> libfoo.so.1.2.3` counts), read within neededMaxEntries.
+// isSharedObject reports whether path (already resolved) is a regular file
+// whose ELF header says ET_DYN.
+func isSharedObject(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	var h [18]byte
+	if _, err := io.ReadFull(f, h[:]); err != nil || string(h[:4]) != "\x7fELF" {
+		return false
+	}
+	switch h[5] {
+	case 1:
+		return h[16] == byte(elf.ET_DYN) && h[17] == 0
+	case 2:
+		return h[17] == byte(elf.ET_DYN) && h[16] == 0
+	}
+	return false
+}
+
+// providedSonames is the set of sonames the shared objects under root provide
+// (a `libfoo.so.1 -> libfoo.so.1.2.3` symlink counts when it stays inside
+// root), read within neededMaxEntries.
 func providedSonames(root string) (map[string]bool, error) {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, err
+	}
 	set := map[string]bool{}
 	n := 0
-	err := filepath.WalkDir(root, func(_ string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(real, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
 		if n++; n > neededMaxEntries {
 			return fmt.Errorf("more than %d entries under %s", neededMaxEntries, root)
 		}
-		if !d.IsDir() {
+		if d.IsDir() || !strings.Contains(d.Name(), ".so") {
+			return nil
+		}
+		// Where a consumer puts libraries on its search path (publish.go's inLibDir).
+		if rel, _ := filepath.Rel(real, p); !inLibDir(filepath.ToSlash(rel)) {
+			return nil
+		}
+		target := p
+		if d.Type()&fs.ModeSymlink != 0 {
+			r, err := filepath.EvalSymlinks(p)
+			if err != nil {
+				return nil // dangling: provides nothing
+			}
+			if rel, err := filepath.Rel(real, r); err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return nil // resolves outside this prefix: another project's file
+			}
+			target = r
+		}
+		if isSharedObject(target) {
 			set[d.Name()] = true
 		}
 		return nil
@@ -84,6 +144,10 @@ func providedSonames(root string) (map[string]bool, error) {
 // statOpenFile is a seam: a test forces the failure of a stat on an open file,
 // which no real file system makes easy to provoke.
 var statOpenFile = func(f *os.File) (fs.FileInfo, error) { return f.Stat() }
+
+// readDynNeeded is a seam: a test makes the parse panic, which no
+// well-formed-enough file does on demand.
+var readDynNeeded = dynNeeded
 
 // elfNeeded reads the DT_NEEDED of path. isELF is false for a file that is not
 // one (not an error); an unreadable or malformed ELF is an error.
@@ -104,12 +168,117 @@ func elfNeeded(path string) (needed []string, isELF bool, err error) {
 	if fi.Size() > neededMaxELFBytes {
 		return nil, true, fmt.Errorf("%d bytes, past the %d cap", fi.Size(), neededMaxELFBytes)
 	}
+	// The ELF of a hostile artifact: a parser panic is an unreadable file.
+	defer func() {
+		if r := recover(); r != nil {
+			needed, isELF, err = nil, true, fmt.Errorf("malformed ELF (parser panic: %v)", r)
+		}
+	}()
 	ef, err := elf.NewFile(f)
 	if err != nil {
 		return nil, true, err
 	}
-	needed, err = ef.DynString(elf.DT_NEEDED) // no dynamic section: nil, nil
+	needed, err = readDynNeeded(ef, f, fi.Size())
 	return needed, true, err
+}
+
+const (
+	maxDynBytes   = 1 << 22 // the dynamic segment
+	maxNeededEnts = 4096    // DT_NEEDED entries of one object
+	maxSonameLen  = 4096
+)
+
+// dynNeeded reads DT_NEEDED the way the LOADER does: from PT_DYNAMIC, which an
+// ELF without section headers still has. Section headers are the fallback for
+// an object with none (a relocatable, the fixtures); an object that has
+// neither — a shared object with no program and no section headers — is
+// an error, never "no NEEDED".
+func dynNeeded(ef *elf.File, f *os.File, size int64) ([]string, error) {
+	var dyn *elf.Prog
+	for _, p := range ef.Progs {
+		if p.Type == elf.PT_DYNAMIC {
+			dyn = p
+			break
+		}
+	}
+	if dyn == nil {
+		for _, s := range ef.Sections {
+			if s.Type == elf.SHT_DYNAMIC {
+				return ef.DynString(elf.DT_NEEDED)
+			}
+		}
+		if len(ef.Sections) == 0 && ef.Type == elf.ET_DYN {
+			return nil, fmt.Errorf("a shared object with neither a PT_DYNAMIC segment nor section headers: its NEEDED cannot be read")
+		}
+		return nil, nil // static, or not a dynamic object
+	}
+	if dyn.Filesz > maxDynBytes || dyn.Filesz > uint64(size) {
+		return nil, fmt.Errorf("PT_DYNAMIC of %d bytes", dyn.Filesz)
+	}
+	data := make([]byte, dyn.Filesz)
+	if _, err := io.ReadFull(dyn.Open(), data); err != nil {
+		return nil, fmt.Errorf("PT_DYNAMIC: %w", err)
+	}
+	ent := 8
+	if ef.Class == elf.ELFCLASS64 {
+		ent = 16
+	}
+	var offs []uint64
+	var strtab, strsz uint64
+	haveStr := false
+	for i := 0; i+ent <= len(data); i += ent {
+		var tag, val uint64
+		if ent == 16 {
+			tag, val = ef.ByteOrder.Uint64(data[i:]), ef.ByteOrder.Uint64(data[i+8:])
+		} else {
+			tag, val = uint64(ef.ByteOrder.Uint32(data[i:])), uint64(ef.ByteOrder.Uint32(data[i+4:]))
+		}
+		if tag == uint64(elf.DT_NULL) {
+			break
+		}
+		switch elf.DynTag(tag) {
+		case elf.DT_NEEDED:
+			if len(offs) >= maxNeededEnts {
+				return nil, fmt.Errorf("more than %d DT_NEEDED entries", maxNeededEnts)
+			}
+			offs = append(offs, val)
+		case elf.DT_STRTAB:
+			strtab, haveStr = val, true
+		case elf.DT_STRSZ:
+			strsz = val
+		}
+	}
+	if len(offs) == 0 {
+		return nil, nil
+	}
+	if !haveStr {
+		return nil, fmt.Errorf("DT_NEEDED without DT_STRTAB")
+	}
+	var base uint64
+	mapped := false
+	for _, p := range ef.Progs {
+		if p.Type == elf.PT_LOAD && strtab >= p.Vaddr && strtab-p.Vaddr < p.Filesz {
+			base, mapped = p.Off+(strtab-p.Vaddr), true
+			break
+		}
+	}
+	if !mapped || base > uint64(size) {
+		return nil, fmt.Errorf("DT_STRTAB %#x lies outside every PT_LOAD segment", strtab)
+	}
+	var out []string
+	for _, o := range offs {
+		if o > uint64(size) || (strsz != 0 && o >= strsz) {
+			return nil, fmt.Errorf("DT_NEEDED offset %d outside the string table", o)
+		}
+		buf := make([]byte, maxSonameLen)
+		n, _ := f.ReadAt(buf, int64(base+o))
+		end := bytes.IndexByte(buf[:n], 0)
+		if end < 0 {
+			return nil, fmt.Errorf("unterminated DT_NEEDED string at %d", o)
+		}
+		out = append(out, string(buf[:end]))
+	}
+	return out, nil
 }
 
 // providerProject names the project of a store path `<store>/<project>/v<ver>…/…`.
@@ -164,13 +333,16 @@ func whoProvides(soname, store string, env []moustache.Dep, declared map[string]
 // auditNeeded checks the ELF files under install against the contract above.
 // declared is the set of the recipe's runtime-dependency projects; env the
 // resolved dependency prefixes of the build; store the root providers are
-// looked up in. Every finding is one line starting with its code.
-func auditNeeded(install, store string, env []moustache.Dep, declared map[string]bool) []string {
+// looked up in. runtimeOf names a project's own runtime dependencies (nil: the
+// declared ones only); what a declared project brings in turn is declared too.
+// Every finding is one line starting with its code.
+func auditNeeded(install, store string, env []moustache.Dep, declared map[string]bool, runtimeOf func(string) []string) []string {
 	var out []string
 	self, err := providedSonames(install)
 	if err != nil {
 		return []string{fmt.Sprintf("%s: %s: %v", codeNeededUnreadable, install, err)}
 	}
+	declared = runtimeClosure(declared, runtimeOf)
 	have := map[string]bool{}
 	for _, d := range env {
 		if !declared[d.Project] {
@@ -224,7 +396,7 @@ func auditNeeded(install, store string, env []moustache.Dep, declared map[string
 		for _, s := range needed {
 			s = filepath.Base(s)
 			key := rel + "\x00" + s
-			if self[s] || have[s] || isLibcSoname(s) || seen[key] {
+			if self[s] || have[s] || isImplicitSoname(s) || seen[key] {
 				continue
 			}
 			seen[key] = true
@@ -235,6 +407,28 @@ func auditNeeded(install, store string, env []moustache.Dep, declared map[string
 	}
 	slices.Sort(out)
 	return out
+}
+
+// runtimeClosure is declared plus everything reachable from it through
+// runtimeOf (a cycle ends; a nil runtimeOf adds nothing).
+func runtimeClosure(declared map[string]bool, runtimeOf func(string) []string) map[string]bool {
+	all := map[string]bool{}
+	var queue []string
+	for p := range declared {
+		all[p] = true
+		queue = append(queue, p)
+	}
+	for len(queue) > 0 && runtimeOf != nil {
+		p := queue[0]
+		queue = queue[1:]
+		for _, q := range runtimeOf(p) {
+			if !all[q] {
+				all[q] = true
+				queue = append(queue, q)
+			}
+		}
+	}
+	return all
 }
 
 // declaredRuntime is the set of projects the recipe declares as runtime
@@ -253,7 +447,22 @@ func (f *factory) auditNeededOf(rec *pantry.Recipe, proj string, res build.Resul
 	if res.Install == "" {
 		return nil // no install prefix at all: there is no tree to read (a stubbed build)
 	}
-	findings := auditNeeded(res.Install, config.ZpkgDir(), res.BuildEnv, declaredRuntime(rec, f.tgt, res.Version))
+	// A declared project's own runtime dependencies come with it at install.
+	runtimeOf := func(p string) []string {
+		if f.recipeOf == nil {
+			return nil
+		}
+		r := f.recipeOf(p)
+		if r == nil {
+			return nil // unreadable recipe: its dependencies are not credited
+		}
+		var out []string
+		for d := range declaredRuntime(r, f.tgt, "") {
+			out = append(out, d)
+		}
+		return out
+	}
+	findings := auditNeeded(res.Install, config.ZpkgDir(), res.BuildEnv, declaredRuntime(rec, f.tgt, res.Version), runtimeOf)
 	if len(findings) == 0 {
 		return nil
 	}

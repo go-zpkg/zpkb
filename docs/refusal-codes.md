@@ -208,3 +208,32 @@ run's exact pin is not judged here: the first is `PASS2-PIN-WITHOUT-TAG`'s
 business on a registry-only run, the second is left to the plan.
 
 Fix: regenerate the lock, or correct the tag.
+
+## BUILD-NEEDED-UNDECLARED
+
+After a build, `zpkb factory` reads every ELF under the install prefix and
+reports a `DT_NEEDED` soname that none of these provides: the artifact itself,
+the C library and its implicit roots (`artifact.ImplicitSonameProject`, plus the
+vdso and musl names), or a project in the recipe's declared runtime dependencies
+**or their transitive runtime closure**. "Provides" means a regular file, or a
+symlink that resolves inside the same prefix, that is an ELF shared object under
+a `lib` or `lib64` directory. A dangling symlink, a symlink leaving the prefix, a
+file that is not an ELF and a file under `share/doc` provide nothing.
+
+It is a report by default and fails the project at stage `needed-audit` with
+`--require-declared-needed`; a seed run is always fatal. The message names the
+soname, the ELF, the project that provides it and the fix.
+
+Fix: declare the provider under `dependencies:`, or disable the auto-detection
+that linked it. See [needed-audit.md](needed-audit.md).
+
+## BUILD-NEEDED-UNREADABLE
+
+The same audit could not read part of the artifact: an unreadable file, a file
+with the ELF magic that does not parse, a dynamic ELF whose dynamic segment
+cannot be read (including one without section headers that has no usable
+`PT_DYNAMIC`), a prefix that cannot be walked, or a bound exceeded. It is never
+a silent skip: a file the audit cannot read is not a file with no `NEEDED`.
+
+Fix: repair or strip the offending file, or split the tree under the bounds
+listed in [needed-audit.md](needed-audit.md).

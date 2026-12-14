@@ -201,6 +201,21 @@ func (f *factory) processProject(proj string, env projectEnv) {
 		return
 	}
 	f.runner.RecipeDir = recDir
+	// The same reading the closure walk makes: a consumer resolves the overlay
+	// merged over upstream.
+	f.recipeOf = func(p string) *pantry.Recipe {
+		var r *pantry.Recipe
+		var err error
+		if env.overlayDir != "" {
+			r, err = recipefile.LoadMerged(env.logical, env.overlayDir, env.pantryDir, p)
+		} else {
+			r, err = recipefile.LoadOverridden(env.logical, env.pantryDir, p)
+		}
+		if err != nil {
+			return nil
+		}
+		return r
+	}
 	for _, v := range vers {
 		f.buildOne(rec, proj, v)
 	}

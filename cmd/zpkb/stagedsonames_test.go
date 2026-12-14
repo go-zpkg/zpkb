@@ -11,13 +11,13 @@ import (
 
 // writeELFNeeded crafts a minimal ELF64-LE whose .dynamic names the given
 // DT_NEEDED entries, so a tree can be posed with a soname nothing provides.
-func writeELFNeeded(t *testing.T, path string, needed ...string) {
+func writeELFNeeded(t testing.TB, path string, needed ...string) {
 	t.Helper()
 	writeELFRunpath(t, path, "", needed...)
 }
 
 // writeELFRunpath is writeELFNeeded with a DT_RUNPATH when runpath is not "".
-func writeELFRunpath(t *testing.T, path, runpath string, needed ...string) {
+func writeELFRunpath(t testing.TB, path, runpath string, needed ...string) {
 	t.Helper()
 	le := binary.LittleEndian
 
