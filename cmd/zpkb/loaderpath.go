@@ -35,7 +35,20 @@ import (
 //   - the library directories of its own package, which are on the path whenever
 //     the package is (PATH puts its bin, the environment puts its lib);
 //   - the library directories of the packages its package DECLARES as runtime
-//     dependencies, which is what zpkx puts there;
+//     dependencies, which zpkx puts there;
+//   - the library directories of the STAGED provider of every implicit system
+//     group one of its ELFs NEEDs (libc, libstdc++, the gcc runtime, libc++,
+//     libc++abi, libunwind). zpkx does not use the declared closure alone: it runs
+//     artifact.CompleteClosure (internal/app/main.go:657, LibPath at :661), whose
+//     completeELF adds those projects by themselves for a soname nothing
+//     declares (seed pass 2b, run 49338637459: libcxx.llvm.org "completes the
+//     closure", and the census refused libc++.so.1 for gettext, ncurses and
+//     clang). The soname -> project answer is artifact.ImplicitSonameProject,
+//     never a copy; a soname whose provider is not staged stays unresolved.
+//     That model holds whatever ZPKG_IMPLICIT_ROOTS=none does: zpkx never sets
+//     ImplicitRootsOff itself (only the environment variable does, and only the
+//     bootstrap wrapper exports it), and the census describes a consumer's
+//     install, which completes the closure;
 //   - the directory that holds libc.so.6. The seed has no system libc, so every
 //     process finds libc through that directory, in every environment, and that
 //     makes it the one directory certain to be searched.
@@ -220,6 +233,7 @@ func censusLoader(o stageOptions, zpkgDir string) loaderCensus {
 	base := loaderBase(zpkgDir)
 	pkgs := stagedPackages(zpkgDir)
 	scan := c.scanner(o)
+	implicit := implicitProviderDirs(o, pkgs)
 	for _, pkg := range pkgs {
 		env := append([]string(nil), base...)
 		env = append(env, prefixLibDirs(o.Root, pkg.path)...)
@@ -239,21 +253,46 @@ func censusLoader(o stageOptions, zpkgDir string) loaderCensus {
 				}
 			}
 		}
-		scan(pkg.path, env, nil)
+		scan(pkg.path, env, nil, implicit)
 	}
-	// An ELF under no version directory has only what every process has.
+	// An ELF under no version directory has only what every process has: no
+	// package, so no closure to complete.
 	owned := map[string]bool{}
 	for _, pkg := range pkgs {
 		owned[pkg.path] = true
 	}
-	scan(zpkgDir, base, owned)
+	scan(zpkgDir, base, owned, nil)
 	return c
+}
+
+// implicitProviderDirs maps each project artifact.ImplicitSonameProject can name
+// (glibc, libstdc++, the gcc runtime, libcxx.llvm.org) to the library directories
+// of its STAGED versions. zpkx composes a command's environment from
+// artifact.CompleteClosure, which adds those projects on its own whenever a
+// package's ELFs NEED one of their sonames, declared or not (completeELF, through
+// implicitRoots). A package that is staged but declares none of them therefore
+// finds them at run time, and the census must not call that unresolved.
+//
+// A project that is not staged has no entry: a soname whose implicit provider is
+// absent from the rootfs stays unresolved, as before. The mapping soname -> project
+// is always asked of artifact.ImplicitSonameProject, never copied here.
+func implicitProviderDirs(o stageOptions, pkgs []stagedPackage) map[string][]string {
+	out := map[string][]string{}
+	for _, p := range pkgs {
+		out[p.proj] = append(out[p.proj], prefixLibDirs(o.Root, p.path)...)
+	}
+	return out
 }
 
 // censusScanner returns the function that resolves every DT_NEEDED of the ELFs
 // under a directory against env, and records the result in c.
-func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, skip map[string]bool) {
-	return func(top string, env []string, skip map[string]bool) {
+//
+// implicit maps a project to its staged library directories; a NEEDED soname the
+// loader path does not hold is also looked for in the directories of the project
+// artifact.ImplicitSonameProject names for it, which zpkx completes the closure
+// with. nil means the files scanned belong to no package.
+func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, skip map[string]bool, implicit map[string][]string) {
+	return func(top string, env []string, skip map[string]bool, implicit map[string][]string) {
 		if c.st.stopped {
 			return
 		}
@@ -304,6 +343,16 @@ func (c loaderCensus) scanner(o stageOptions) func(top string, env []string, ski
 					if found || hasLib(o.Root, dir, l) {
 						found = true
 						break
+					}
+				}
+				if !found {
+					if proj := artifact.ImplicitSonameProject(l); proj != "" {
+						for _, dir := range implicit[proj] {
+							if hasLib(o.Root, dir, l) {
+								found = true
+								break
+							}
+						}
 					}
 				}
 				if !found {

@@ -421,12 +421,12 @@ func TestCensusScannerWalksNothingAfterTheBound(t *testing.T) {
 
 	c := loaderCensus{st: &censusState{}}
 	scan := c.scanner(stageOptions{})
-	scan(t.TempDir(), nil, nil)
+	scan(t.TempDir(), nil, nil, nil)
 	if walks != 1 {
 		t.Fatalf("an open census walked %d times, want 1", walks)
 	}
 	c.st.stopped = true
-	scan(t.TempDir(), nil, nil)
+	scan(t.TempDir(), nil, nil, nil)
 	if walks != 1 {
 		t.Errorf("a stopped census walked again (%d walks)", walks)
 	}

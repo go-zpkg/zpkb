@@ -349,3 +349,52 @@ func TestLinkOffPathLogsALinkItCannotMake(t *testing.T) {
 		t.Errorf("log: %v", logged)
 	}
 }
+
+// The seed pass 2b shape: a binary NEEDs libc++.so.1, libcxx.llvm.org is staged
+// because zpkx's CompleteClosure completed the closure with it, and no package
+// declares it. zpkx puts its lib on the binary's LD_LIBRARY_PATH, so the census
+// must call it resolved.
+func TestCensusLoaderCountsTheImplicitProviderZpkxCompletes(t *testing.T) {
+	zpkgDir, o := seedTree(t, nil)
+	writeELFNeeded(t, filepath.Join(zpkgDir, "libcxx.llvm.org/v23.1.7-hcxx/lib/libc++.so.1"), "libc.so.6")
+	writeELFNeeded(t, filepath.Join(zpkgDir, "libcxx.llvm.org/v23.1.7-hcxx/lib/libc++abi.so.1"), "libc.so.6")
+	writeELFNeeded(t, filepath.Join(zpkgDir, "libcxx.llvm.org/v23.1.7-hcxx/lib/libunwind.so.1"), "libc.so.6")
+	writeELFNeeded(t, filepath.Join(zpkgDir, "gnu.org/gettext/v1-hgt/bin/gt"), "libc++.so.1", "libc++abi.so.1", "libunwind.so.1", "libc.so.6")
+	c := censusLoader(o, zpkgDir) // grep's pcre is the fixture's own, unrelated hole
+	for _, n := range []string{"libc++.so.1", "libc++abi.so.1", "libunwind.so.1"} {
+		if _, bad := c.unresolved[n]; bad || len(c.needed[n]) == 0 {
+			t.Errorf("zpkx completes the closure with libcxx, %s must resolve (needed %v, unresolved %v)", n, c.needed[n], c.unresolved[n])
+		}
+	}
+}
+
+// The model is the project artifact.ImplicitSonameProject names, not any staged
+// copy of the file: libc++ in an unrelated prefix is off the path, and so is a
+// libcxx that does not hold the soname.
+func TestCensusLoaderImplicitProviderMustBeTheNamedProject(t *testing.T) {
+	zpkgDir, o := seedTree(t, nil)
+	writeELFNeeded(t, filepath.Join(zpkgDir, "other.org/x/v1-hx/lib/libc++.so.1"), "libc.so.6")
+	writeELFNeeded(t, filepath.Join(zpkgDir, "libcxx.llvm.org/v23.1.7-hcxx/lib/libother.so.1"), "libc.so.6")
+	writeELFNeeded(t, filepath.Join(zpkgDir, "gnu.org/gettext/v1-hgt/bin/gt"), "libc++.so.1", "libc.so.6")
+	if c := censusLoader(o, zpkgDir); len(c.unresolved["libc++.so.1"]) != 1 {
+		t.Fatalf("libc++.so.1 is not held by the staged libcxx: %+v", c.unresolved)
+	}
+}
+
+// The provider is not staged: nothing completes the closure with it in this
+// rootfs, so the refusal stands.
+func TestCensusLoaderRefusesAnImplicitSonameWhoseProviderIsNotStaged(t *testing.T) {
+	zpkgDir, o := seedTree(t, nil)
+	writeELFNeeded(t, filepath.Join(zpkgDir, "gnu.org/gettext/v1-hgt/bin/gt"), "libc++.so.1", "libc.so.6")
+	c := censusLoader(o, zpkgDir)
+	if len(c.unresolved["libc++.so.1"]) != 1 {
+		t.Fatalf("libcxx is not staged, libc++.so.1 must stay unresolved: %+v", c.unresolved)
+	}
+	found := false
+	for _, r := range c.refusals() {
+		found = found || (r.Code == codeSonameUnresolved && r.Expected == "libc++.so.1")
+	}
+	if !found {
+		t.Errorf("no %s refusal for libc++.so.1: %+v", codeSonameUnresolved, c.refusals())
+	}
+}
