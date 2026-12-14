@@ -128,3 +128,30 @@ func TestAuditNeededOfNoInstallIsClean(t *testing.T) {
 		t.Errorf("empty Install: %v", err)
 	}
 }
+
+func TestElfNeededNoNeededEntriesIsEmptyNotAnError(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "libnone.so.1")
+	writeELFProgNeeded(t, p)             // dynamic table: DT_STRTAB, DT_STRSZ, DT_NULL
+	patchDyn(t, p, 0, 0, 0x7000_0000, 0) // and no string table either
+	got, isELF, err := elfNeeded(p)
+	if err != nil || !isELF || len(got) != 0 {
+		t.Errorf("no DT_NEEDED must read as none: %v %v %v", got, isELF, err)
+	}
+}
+
+func TestElfNeededDynamicSegmentLargerThanTheFile(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "libbig.so.1")
+	writeELFProgNeeded(t, p, "libfoo.so.1")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// PT_DYNAMIC is the second program header (offset 64+56); p_filesz is at +32.
+	binary.LittleEndian.PutUint64(b[64+56+32:], uint64(len(b))+1)
+	if err := os.WriteFile(p, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := elfNeeded(p); err == nil {
+		t.Error("a PT_DYNAMIC larger than the file must be an error")
+	}
+}
