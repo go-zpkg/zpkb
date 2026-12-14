@@ -59,6 +59,7 @@ func fakeStage(t *testing.T) *stageCalls {
 	}
 	stubBinsStaged = func(clo []artifact.Resolved, s artifact.Stage) (int, error) {
 		calls.stage = s
+		calls.stubbed = clo
 		return len(clo), nil
 	}
 	return calls
@@ -71,6 +72,7 @@ type stageCalls struct {
 	roots        map[string]string
 	installed    []string
 	stage        artifact.Stage
+	stubbed      []artifact.Resolved
 }
 
 func stageOpts(root string) stageOptions {

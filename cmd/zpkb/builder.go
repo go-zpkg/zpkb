@@ -550,6 +550,29 @@ func stageBuilder(o stageOptions) error {
 		}
 	}
 
+	// ⛔ COMPLETED THE WAY A CONSUMER'S INSTALL IS. The recipes' closure omits what
+	// a binary links without declaring: seed pass 1z left clang, ncurses++ and
+	// libasprintf NEEDing libc++.so.1 with libcxx.llvm.org in no closure, and the
+	// next pass stopped at --require-sonames before compiling. artifact's
+	// completion (implicit roots, soname providers) is the one consumers run; it
+	// is called, not copied, so the two cannot drift. The roots are re-resolved
+	// and the installs above are already present, so only the additions fetch.
+	completed, err := completeClosureFor(o.Roots, zpkgDir, o.OS, o.Arch)
+	if err != nil {
+		return refuse("complete closure: "+err.Error(), stageRefusal{Code: codeClosureUnresolved,
+			File: fmt.Sprintf("toolchain roots for %s/%s", o.OS, o.Arch), Expected: "every NEEDED soname of the closure provided by a closure member", Detail: err.Error()})
+	}
+	inRecipes := map[string]bool{}
+	for _, r := range closure {
+		inRecipes[r.Project+"@"+r.Version.Raw] = true
+	}
+	for _, r := range completed {
+		if !inRecipes[r.Project+"@"+r.Version.Raw] {
+			o.Log(fmt.Sprintf("  + %s %s (completes the closure)", r.Project, r.Version.Raw))
+		}
+	}
+	closure = completed
+
 	// The loader and /bin/sh have to answer at their canonical absolute paths:
 	// every artifact ELF names PT_INTERP=/lib/ld-linux-*, and make runs each
 	// recipe line through /bin/sh. Both symlinks must point at GUEST paths.
@@ -879,9 +902,13 @@ func writeMicroVMConfig(o stageOptions, closure []artifact.Resolved, zpkgDir str
 // artifact's transport.
 var (
 	resolveClosureFor = artifact.ResolveClosureFor
-	installFor        = artifact.InstallFor
-	findLoaderFor     = artifact.FindLoaderFor
-	stubBinsStaged    = artifact.StubBinsStaged
+	// completeClosureFor is what a consumer's install runs: the recipes' closure
+	// plus the providers of every soname the staged ELFs NEED (glibc, libstdc++,
+	// libc++, ...). It installs what it adds.
+	completeClosureFor = artifact.CompleteClosureFor
+	installFor         = artifact.InstallFor
+	findLoaderFor      = artifact.FindLoaderFor
+	stubBinsStaged     = artifact.StubBinsStaged
 )
 
 // More seams, for the branches a filesystem will not produce on demand: a
