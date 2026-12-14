@@ -615,6 +615,16 @@ func publishArtifact(o publishOptions) (string, ocispec.Descriptor, error) {
 		}
 		annotations[ABIProvidesAnnotation] = strings.Join(names, ",")
 	}
+	// And which toolchain runtime it needs again at run time, measured from
+	// its ELFs' DT_NEEDED (go-zpkg/zpkb#619). Same posture as the ABI above:
+	// an unreadable tarball is reported, not a reason to refuse the publish.
+	if deps, err := runtimeDepsFromTarball(o.Project, tarball, ext); err != nil {
+		fmt.Fprintf(os.Stderr, "zpkb: could not read the runtime dependencies of %s %s: %v\n", o.Project, o.Version, err)
+	} else if v, err := formatRuntimeDeps(deps); err != nil {
+		fmt.Fprintf(os.Stderr, "zpkb: refused to declare the runtime dependencies of %s %s: %v\n", o.Project, o.Version, err)
+	} else if v != "" {
+		set(artifact.RuntimeDepsAnnotation, v)
+	}
 	if err := refuseToMoveATag(o, tag, tarball); err != nil {
 		return "", ocispec.Descriptor{}, err
 	}
