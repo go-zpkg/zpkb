@@ -66,24 +66,24 @@ type stageDep struct {
 }
 
 type stageEntry struct {
-	Project   string      `json:"project"`
-	Version   string      `json:"version"`
-	Tag       string      `json:"tag"`
-	OS        string      `json:"os"`
-	Arch      string      `json:"arch"`
-	File      string      `json:"file"`
-	SHA256    string      `json:"sha256"`
-	Size      int64       `json:"size"`
-	Glibc     string      `json:"glibc"`
-	Spec      string      `json:"spec"`
-	Source    stageSource `json:"source"`
-	BuildEnv  []stageDep  `json:"build_env"`
+	Project  string      `json:"project"`
+	Version  string      `json:"version"`
+	Tag      string      `json:"tag"`
+	OS       string      `json:"os"`
+	Arch     string      `json:"arch"`
+	File     string      `json:"file"`
+	SHA256   string      `json:"sha256"`
+	Size     int64       `json:"size"`
+	Glibc    string      `json:"glibc"`
+	Spec     string      `json:"spec"`
+	Source   stageSource `json:"source"`
+	BuildEnv []stageDep  `json:"build_env"`
 	// Toolchain is the runtime projects the wrapper really linked in
 	// (build.Result.Toolchain), from which publish-stage writes the artifact's
 	// runtime-deps annotation. A plan written before the field existed has none,
 	// and its artifacts announce nothing.
 	Toolchain []string `json:"toolchain,omitempty"`
-	Bootstrap string      `json:"bootstrap"`
+	Bootstrap string   `json:"bootstrap"`
 	// Sovereign is what the build measured about its own machine (see
 	// sovereignClaim). Like Bootstrap it is the untrusted side's statement.
 	Sovereign string `json:"sovereign,omitempty"`
