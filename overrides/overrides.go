@@ -150,6 +150,12 @@ func Apply(o Options) (Result, error) {
 		if err := resetFiles(o.Root, dedupe(touched)); err != nil {
 			o.warn("overrides: cannot reset pantry files: %v", err)
 		}
+		// The reset can recreate a link HEAD commits (mode 120000) where the
+		// worktree held a regular file or nothing, so look again. This runs
+		// whether or not the reset succeeded: the write guard does not depend on it.
+		if err := refuseLinks(o.Root, touched); err != nil {
+			return res, err
+		}
 	}
 
 	for _, p := range parsed {

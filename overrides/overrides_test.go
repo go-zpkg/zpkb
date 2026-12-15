@@ -502,9 +502,10 @@ func TestApplyRefusesPathEscape(t *testing.T) {
 	}
 }
 
-// TestRefuseEscapesAbsolute: go-gitdiff normalises "a//abs" to a relative name,
-// so an absolute path cannot arrive through a parsed patch; the refusal still
-// holds for any caller of the check.
+// TestRefuseEscapesAbsolute: the check itself, on absolute and climbing paths
+// and on look-alikes that stay inside the root. (go-gitdiff turns "a//abs" into
+// a relative name, but a bare "--- /abs" diff keeps the absolute one: see
+// TestApplyRefusesBareAbsolutePath.)
 func TestRefuseEscapesAbsolute(t *testing.T) {
 	for _, p := range []string{"/etc/x", "..", "../x", "projects/../../x"} {
 		if err := refuseEscapes([]string{p}); err == nil || !strings.Contains(err.Error(), "OVERRIDES-PATH-ESCAPE") {
@@ -515,5 +516,77 @@ func TestRefuseEscapesAbsolute(t *testing.T) {
 		if err := refuseEscapes([]string{p}); err != nil {
 			t.Errorf("%q: %v", p, err)
 		}
+	}
+}
+
+// TestApplyRefusesBareAbsolutePath: a bare unified diff naming an absolute path
+// keeps it, and Apply refuses before writing anything.
+func TestApplyRefusesBareAbsolutePath(t *testing.T) {
+	root := initPantry(t)
+	target := writeFile(t, t.TempDir(), "x", recipe)
+	dir := t.TempDir()
+	writeFile(t, dir, "a-foo.patch", modPatch)
+	p := filepath.ToSlash(target)
+	writeFile(t, dir, "z-abs.patch", "--- "+p+"\n+++ "+p+"\n@@ -1,2 +1,2 @@\n dependencies:\n-  openssl.org: ^1.1\n+  openssl.org: ^3\n")
+	_, err := Apply(Options{Dir: dir, Root: root})
+	if err == nil || !strings.Contains(err.Error(), "OVERRIDES-PATH-ESCAPE") {
+		t.Fatalf("got %v, want OVERRIDES-PATH-ESCAPE", err)
+	}
+	if got := read(t, target); got != recipe {
+		t.Fatalf("outside file changed: %q", got)
+	}
+	if got := read(t, filepath.Join(root, "projects/foo.org/package.yml")); got != recipe {
+		t.Fatalf("a refused run wrote in the tree: %q", got)
+	}
+}
+
+// TestApplyRefusesLinkRestoredByReset: HEAD commits package.yml as a link to a
+// file outside the tree; the worktree copy is missing or a regular file, so the
+// first look passes and the reset recreates the link. Apply must refuse after
+// the reset and leave the outside file byte-identical.
+func TestApplyRefusesLinkRestoredByReset(t *testing.T) {
+	for _, variant := range []string{"missing", "regular"} {
+		t.Run(variant, func(t *testing.T) {
+			root := t.TempDir()
+			target := writeFile(t, t.TempDir(), "x", recipe)
+			rel := "projects/foo.org/package.yml"
+			link := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			repo, err := git.PlainInit(root, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wt, err := repo.Worktree()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := wt.Add(rel); err != nil {
+				t.Fatal(err)
+			}
+			sig := &object.Signature{Name: "t", Email: "t@example.invalid", When: time.Unix(1700000000, 0)}
+			if _, err := wt.Commit("init", &git.CommitOptions{Author: sig, Committer: sig}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if variant == "regular" {
+				writeFile(t, root, rel, "stale\n")
+			}
+			dir := t.TempDir()
+			writeFile(t, dir, "foo.patch", modPatch)
+			_, err = Apply(Options{Dir: dir, Root: root})
+			if err == nil || !strings.Contains(err.Error(), "OVERRIDES-SYMLINK") {
+				t.Fatalf("got %v, want OVERRIDES-SYMLINK", err)
+			}
+			if got := read(t, target); got != recipe {
+				t.Fatalf("outside file changed: %q", got)
+			}
+		})
 	}
 }
