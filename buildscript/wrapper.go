@@ -391,6 +391,18 @@ func ZpkxAmbientProjects() []string {
 	return []string{"gnu.org/glibc", "kernel.org/linux-headers", "gnu.org/binutils", "libcxx.llvm.org"}
 }
 
+// LibstdcxxFallbackProjects are the projects whose libraries the wrapper links
+// into every C++ program when libcxx.llvm.org is NOT in the store: with no
+// ZPKB_LIBCXX_PREFIX, SysrootCXX adds no -stdlib=libc++, so clang links
+// libstdc++ and libgcc_s, found through -L$ZPKB_LIBGCC (sysrootResolve, from
+// $ZPKG_DIR/gnu.org/gcc). They are part of the build's TOOLCHAIN ENVIRONMENT in
+// that case: the toolchain declares, the artifact carries (go-zpkg/zpkb#619).
+// The names are those of artifact's implicit table (libstdc++ group, gcc group).
+// A fresh copy each call.
+func LibstdcxxFallbackProjects() []string {
+	return []string{"gnu.org/gcc/libstdcxx", "gnu.org/gcc"}
+}
+
 // libtoolToolVars neutralises the absolute tool paths libtool bakes into the
 // scripts it ships.
 //

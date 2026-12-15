@@ -237,3 +237,21 @@ a silent skip: a file the audit cannot read is not a file with no `NEEDED`.
 
 Fix: repair or strip the offending file, or split the tree under the bounds
 listed in [needed-audit.md](needed-audit.md).
+
+## PUBLISH-RUNTIMEDEPS-UNWRITABLE
+
+`zpkb publish` could not write the artifact's runtime-dependencies annotation
+(`io.github.go-zpkg.runtime.dependencies`, go-zpkg/zpkb#619): the tarball could
+not be read, an ELF in it did not parse (the build audit refuses the same file
+as `BUILD-NEEDED-UNREADABLE`), a bound was exceeded, or artifact's
+`FormatRuntimeDeps` refused the names. The publish stops, nothing is pushed: an
+artifact whose declaration cannot be written would reach consumers undeclared.
+
+The annotation names the toolchain-runtime projects (`runtimeDepsOf`) that an
+ELF in the artifact NEEDs AND that were in this build's toolchain environment:
+glibc and libcxx.llvm.org when the build had them, and the libstdc++/libgcc
+fallback (`gnu.org/gcc/libstdcxx`, `gnu.org/gcc`) when libcxx was not staged.
+The build audit uses the same function, so a soname it would not announce is
+`BUILD-NEEDED-UNDECLARED` there.
+
+Fix: repair the artifact's ELF, or declare the provider under `dependencies:`.

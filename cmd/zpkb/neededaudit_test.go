@@ -233,8 +233,8 @@ func TestAuditNeededRefusesWhatItCannotRead(t *testing.T) {
 	writeELFNeeded(t, filepath.Join(install, "bin", "e2"), "libc.so.6")
 	neededMaxELFs = 1
 	// libc is announced here: this case is about the cap, not about coverage.
-	announced := map[string]bool{"gnu.org/glibc": true}
-	if got := auditNeededAnnounced(install, store, nil, nil, announced, nil); len(got) != 1 || !strings.Contains(got[0], "more than 1 ELF") {
+	capEnv := []moustache.Dep{{Project: "gnu.org/glibc"}}
+	if got := auditNeededFor(install, store, "", capEnv, nil, nil); len(got) != 1 || !strings.Contains(got[0], "more than 1 ELF") {
 		t.Errorf("too many ELFs: %q", got)
 	}
 }
@@ -336,7 +336,7 @@ func TestDeclaredRuntimeAndAuditOf(t *testing.T) {
 	clean := filepath.Join(store, "clean", "v1-aa")
 	writeELFNeeded(t, filepath.Join(clean, "bin", "x"), "libc.so.6")
 	errb.Reset()
-	if err := f.auditNeededOf(rec, "clean", build.Result{Version: "1.0.0", Install: clean}); err != nil || errb.Len() != 0 {
+	if err := f.auditNeededOf(rec, "clean", build.Result{Version: "1.0.0", Install: clean, BuildEnv: []moustache.Dep{{Project: "gnu.org/glibc"}}}); err != nil || errb.Len() != 0 {
 		t.Errorf("clean: %v %q", err, errb.String())
 	}
 }

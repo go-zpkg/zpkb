@@ -146,7 +146,13 @@ var errBoom = errors.New("boom")
 func writeArtifact(t *testing.T, name string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(p, []byte("artifact-bytes"), 0o644); err != nil {
+	// A real (if tiny) tar.gz: publish reads it to declare its runtime
+	// dependencies and refuses one it cannot read.
+	ext := artifact.ExtTarGz
+	if strings.HasSuffix(name, artifact.ExtTarXz) {
+		ext = artifact.ExtTarXz
+	}
+	if err := os.WriteFile(p, encodedTar(t, ext, map[string][]byte{"share/readme": []byte("artifact-bytes")}), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	return p
@@ -835,7 +841,7 @@ func TestPublishArtifactReadsTheCodecFromTheFile(t *testing.T) {
 
 	for _, ext := range []string{artifact.ExtTarGz, artifact.ExtTarXz, artifact.ExtTarZst} {
 		p := filepath.Join(t.TempDir(), "v1.0.0"+ext)
-		if err := os.WriteFile(p, []byte("payload"), 0o644); err != nil {
+		if err := os.WriteFile(p, encodedTar(t, ext, map[string][]byte{"share/payload": []byte("payload")}), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		if _, _, err := publishArtifact(publishOptions{
