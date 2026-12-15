@@ -413,3 +413,180 @@ func TestApplyFilesNoPath(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestApplyRefusesSymlinks: a link at any component below the root refuses the
+// whole run, writes nothing (not even an innocent earlier patch) and leaves
+// the file outside the tree byte-identical.
+func TestApplyRefusesSymlinks(t *testing.T) {
+	for _, tc := range []string{"dir", "file", "second-patch-dir"} {
+		t.Run(tc, func(t *testing.T) {
+			root := initPantry(t)
+			outside := t.TempDir()
+			target := writeFile(t, outside, "foo.org/package.yml", recipe)
+			pdir := filepath.Join(root, "projects", "foo.org")
+			switch tc {
+			case "dir", "second-patch-dir":
+				if err := os.RemoveAll(pdir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(outside, "foo.org"), pdir); err != nil {
+					t.Fatal(err)
+				}
+			case "file":
+				p := filepath.Join(pdir, "package.yml")
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := t.TempDir()
+			if tc == "second-patch-dir" {
+				writeFile(t, root, "projects/bar.org/package.yml", recipe)
+				writeFile(t, dir, "a-bar.patch", strings.ReplaceAll(modPatch, "foo.org", "bar.org"))
+			}
+			writeFile(t, dir, "foo.patch", modPatch)
+
+			_, err := Apply(Options{Dir: dir, Root: root})
+			if err == nil || !strings.Contains(err.Error(), "OVERRIDES-SYMLINK") || !strings.Contains(err.Error(), "foo.org") {
+				t.Fatalf("got %v, want OVERRIDES-SYMLINK naming the path", err)
+			}
+			if got := read(t, target); got != recipe {
+				t.Fatalf("outside file changed: %q", got)
+			}
+			if tc == "second-patch-dir" {
+				if got := read(t, filepath.Join(root, "projects/bar.org/package.yml")); got != recipe {
+					t.Fatalf("a refused run still wrote bar.org: %q", got)
+				}
+			}
+		})
+	}
+}
+
+// TestRefuseLinksMissingComponent: a path whose components do not exist yet
+// (a new recipe) is not a link.
+func TestRefuseLinksMissingComponent(t *testing.T) {
+	if err := refuseLinks(t.TempDir(), []string{"projects/new.org/package.yml"}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestApplyRefusesPathEscape: a touched path that is absolute or climbs out of
+// the root refuses the run before any reset or write; the outside file is
+// byte-identical and an innocent earlier patch does not land.
+func TestApplyRefusesPathEscape(t *testing.T) {
+	for name, p := range map[string]string{
+		"dotdot":   "../x",
+		"embedded": "a/../../x",
+		"deep":     "projects/../../../x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := initPantry(t)
+			target := writeFile(t, filepath.Dir(root), "x", recipe)
+			t.Cleanup(func() { os.Remove(target) })
+			dir := t.TempDir()
+			writeFile(t, dir, "a-foo.patch", modPatch)
+			writeFile(t, dir, "z-esc.patch", "--- a/"+p+"\n+++ b/"+p+"\n@@ -1,2 +1,2 @@\n dependencies:\n-  openssl.org: ^1.1\n+  openssl.org: ^3\n")
+			_, err := Apply(Options{Dir: dir, Root: root})
+			if err == nil || !strings.Contains(err.Error(), "OVERRIDES-PATH-ESCAPE") {
+				t.Fatalf("got %v, want OVERRIDES-PATH-ESCAPE", err)
+			}
+			if got := read(t, target); got != recipe {
+				t.Fatalf("outside file changed: %q", got)
+			}
+			if got := read(t, filepath.Join(root, "projects/foo.org/package.yml")); got != recipe {
+				t.Fatalf("a refused run wrote in the tree: %q", got)
+			}
+		})
+	}
+}
+
+// TestRefuseEscapesAbsolute: the check itself, on absolute and climbing paths
+// and on look-alikes that stay inside the root. (go-gitdiff turns "a//abs" into
+// a relative name, but a bare "--- /abs" diff keeps the absolute one: see
+// TestApplyRefusesBareAbsolutePath.)
+func TestRefuseEscapesAbsolute(t *testing.T) {
+	for _, p := range []string{"/etc/x", "..", "../x", "projects/../../x"} {
+		if err := refuseEscapes([]string{p}); err == nil || !strings.Contains(err.Error(), "OVERRIDES-PATH-ESCAPE") {
+			t.Errorf("%q: got %v", p, err)
+		}
+	}
+	for _, p := range []string{"projects/a/package.yml", "a/../b", "..x/y"} {
+		if err := refuseEscapes([]string{p}); err != nil {
+			t.Errorf("%q: %v", p, err)
+		}
+	}
+}
+
+// TestApplyRefusesBareAbsolutePath: a bare unified diff naming an absolute path
+// keeps it, and Apply refuses before writing anything.
+func TestApplyRefusesBareAbsolutePath(t *testing.T) {
+	root := initPantry(t)
+	target := writeFile(t, t.TempDir(), "x", recipe)
+	dir := t.TempDir()
+	writeFile(t, dir, "a-foo.patch", modPatch)
+	p := filepath.ToSlash(target)
+	writeFile(t, dir, "z-abs.patch", "--- "+p+"\n+++ "+p+"\n@@ -1,2 +1,2 @@\n dependencies:\n-  openssl.org: ^1.1\n+  openssl.org: ^3\n")
+	_, err := Apply(Options{Dir: dir, Root: root})
+	if err == nil || !strings.Contains(err.Error(), "OVERRIDES-PATH-ESCAPE") {
+		t.Fatalf("got %v, want OVERRIDES-PATH-ESCAPE", err)
+	}
+	if got := read(t, target); got != recipe {
+		t.Fatalf("outside file changed: %q", got)
+	}
+	if got := read(t, filepath.Join(root, "projects/foo.org/package.yml")); got != recipe {
+		t.Fatalf("a refused run wrote in the tree: %q", got)
+	}
+}
+
+// TestApplyRefusesLinkRestoredByReset: HEAD commits package.yml as a link to a
+// file outside the tree; the worktree copy is missing or a regular file, so the
+// first look passes and the reset recreates the link. Apply must refuse after
+// the reset and leave the outside file byte-identical.
+func TestApplyRefusesLinkRestoredByReset(t *testing.T) {
+	for _, variant := range []string{"missing", "regular"} {
+		t.Run(variant, func(t *testing.T) {
+			root := t.TempDir()
+			target := writeFile(t, t.TempDir(), "x", recipe)
+			rel := "projects/foo.org/package.yml"
+			link := filepath.Join(root, filepath.FromSlash(rel))
+			if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(target, link); err != nil {
+				t.Fatal(err)
+			}
+			repo, err := git.PlainInit(root, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			wt, err := repo.Worktree()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := wt.Add(rel); err != nil {
+				t.Fatal(err)
+			}
+			sig := &object.Signature{Name: "t", Email: "t@example.invalid", When: time.Unix(1700000000, 0)}
+			if _, err := wt.Commit("init", &git.CommitOptions{Author: sig, Committer: sig}); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(link); err != nil {
+				t.Fatal(err)
+			}
+			if variant == "regular" {
+				writeFile(t, root, rel, "stale\n")
+			}
+			dir := t.TempDir()
+			writeFile(t, dir, "foo.patch", modPatch)
+			_, err = Apply(Options{Dir: dir, Root: root})
+			if err == nil || !strings.Contains(err.Error(), "OVERRIDES-SYMLINK") {
+				t.Fatalf("got %v, want OVERRIDES-SYMLINK", err)
+			}
+			if got := read(t, target); got != recipe {
+				t.Fatalf("outside file changed: %q", got)
+			}
+		})
+	}
+}

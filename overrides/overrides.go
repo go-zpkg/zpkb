@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -133,12 +134,27 @@ func Apply(o Options) (Result, error) {
 		touched = append(touched, pathsOf(files)...)
 	}
 
+	// Refuse before the first byte is written (the reset below writes too): a
+	// link anywhere on a target path would carry the write out of the tree.
+	if err := refuseEscapes(touched); err != nil {
+		return res, err
+	}
+	if err := refuseLinks(o.Root, touched); err != nil {
+		return res, err
+	}
+
 	// Reset just the files these patches touch (fast and precise — the pantry is
 	// a ~2k-project checkout), so a second run patches pristine sources instead
 	// of already-patched ones.
 	if len(touched) > 0 {
 		if err := resetFiles(o.Root, dedupe(touched)); err != nil {
 			o.warn("overrides: cannot reset pantry files: %v", err)
+		}
+		// The reset can recreate a link HEAD commits (mode 120000) where the
+		// worktree held a regular file or nothing, so look again. This runs
+		// whether or not the reset succeeded: the write guard does not depend on it.
+		if err := refuseLinks(o.Root, touched); err != nil {
+			return res, err
 		}
 	}
 
@@ -164,6 +180,42 @@ func Apply(o Options) (Result, error) {
 		res.Applied = append(res.Applied, p.name)
 	}
 	return res, nil
+}
+
+// refuseEscapes returns an OVERRIDES-PATH-ESCAPE refusal when a root-relative
+// path in rels is absolute or, cleaned, climbs out of the root with "..".
+func refuseEscapes(rels []string) error {
+	for _, rel := range rels {
+		slash := filepath.ToSlash(rel)
+		clean := path.Clean(slash)
+		if strings.HasPrefix(slash, "/") || filepath.IsAbs(rel) || clean == ".." || strings.HasPrefix(clean, "../") {
+			return fmt.Errorf("OVERRIDES-PATH-ESCAPE: %q is absolute or leaves the pantry root; overrides write only below it (nothing was written)", rel)
+		}
+	}
+	return nil
+}
+
+// refuseLinks returns an OVERRIDES-SYMLINK refusal when any component of any
+// root-relative path in rels, below root, is a symbolic link. os.WriteFile
+// follows links, so an absolute link such as projects/acme.org -> /elsewhere
+// would send an override into another tree (go-zpkg/packages#597). A component
+// that does not exist ends the walk for that path: nothing below it can be a
+// link yet.
+func refuseLinks(root string, rels []string) error {
+	for _, rel := range rels {
+		cur := root
+		for _, part := range strings.Split(filepath.ToSlash(rel), "/") {
+			cur = filepath.Join(cur, part)
+			fi, err := os.Lstat(cur)
+			if err != nil {
+				break
+			}
+			if fi.Mode()&fs.ModeSymlink != 0 {
+				return fmt.Errorf("OVERRIDES-SYMLINK: %s is a symbolic link; overrides never write through one (no override was applied)", cur)
+			}
+		}
+	}
+	return nil
 }
 
 // pathsOf lists every pantry-relative path a file diff reads or writes.
