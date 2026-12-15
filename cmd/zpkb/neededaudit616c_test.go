@@ -164,6 +164,26 @@ func TestProvidedSonamesRefusals(t *testing.T) {
 	}
 }
 
+// With an overlay the recipe is the merged one: a project that only the overlay
+// carries is found; without one it is not.
+func TestProjectEnvRecipeOfReadsTheOverlay(t *testing.T) {
+	pantryDir, overlay := t.TempDir(), t.TempDir()
+	dir := filepath.Join(overlay, "projects", "ours.example")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hcl := "distributable { url = \"https://ours.example/x.tar.gz\" }\nbuild { script = \"make\" }\nprovides = [\"bin/ours\"]\n"
+	if err := os.WriteFile(filepath.Join(dir, "package.hcl"), []byte(hcl), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if r := (projectEnv{overlayDir: overlay, pantryDir: pantryDir}).recipeOf("ours.example"); r == nil {
+		t.Error("an overlay-only recipe must load through the overlay")
+	}
+	if r := (projectEnv{pantryDir: pantryDir}).recipeOf("ours.example"); r != nil {
+		t.Errorf("without an overlay the pantry is the only source: %v", r)
+	}
+}
+
 func TestProjectEnvRecipeOfUnloadableIsNil(t *testing.T) {
 	env := projectEnv{pantryDir: filepath.Join(t.TempDir(), "absent")}
 	if r := env.recipeOf("nosuch.example"); r != nil {

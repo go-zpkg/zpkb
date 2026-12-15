@@ -444,9 +444,9 @@ func declaredRuntime(rec *pantry.Recipe, tgt target.Target, version string) map[
 // auditNeededOf runs the audit on a finished build. Findings are printed to
 // stderr; with --require-declared-needed they are also returned as an error.
 func (f *factory) auditNeededOf(rec *pantry.Recipe, proj string, res build.Result) error {
-	if res.Install == "" {
-		return nil // no install prefix at all: there is no tree to read (a stubbed build)
-	}
+	// An empty Install (a stubbed build) has no tree: auditNeeded reads nothing
+	// and finds nothing, so no separate guard is kept
+	// (TestAuditNeededOfNoInstallIsClean).
 	// A declared project's own runtime dependencies come with it at install.
 	runtimeOf := func(p string) []string {
 		if f.recipeOf == nil {
