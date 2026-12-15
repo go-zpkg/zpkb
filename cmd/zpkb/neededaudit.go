@@ -81,9 +81,9 @@ func isImplicitSoname(s string) bool {
 // toolchain environment, so the artifact will carry it in its runtime-dependencies
 // annotation (go-zpkg/zpkb#619). The kernel's and musl's pseudo names have no
 // project and stay free.
-func isCoveredImplicit(s string, declared map[string]bool, project string, env []moustache.Dep) bool {
+func isCoveredImplicit(s string, declared map[string]bool, project string, toolchain []string) bool {
 	if p := artifact.ImplicitSonameProject(s); p != "" {
-		return declared[p] || slices.Contains(runtimeDepsOf([]string{s}, project, env), p)
+		return declared[p] || slices.Contains(runtimeDepsOf([]string{s}, project, toolchain), p)
 	}
 	return pseudoSoname.MatchString(s)
 }
@@ -359,14 +359,16 @@ func whoProvides(soname, store string, env []moustache.Dep, declared map[string]
 // declared ones only); what a declared project brings in turn is declared too.
 // Every finding is one line starting with its code.
 func auditNeeded(install, store string, env []moustache.Dep, declared map[string]bool, runtimeOf func(string) []string) []string {
-	return auditNeededFor(install, store, "", env, declared, runtimeOf)
+	return auditNeededFor(install, store, "", env, nil, declared, runtimeOf)
 }
 
 // auditNeededFor is auditNeeded for the artifact of project: what the
 // publish-side writer will announce is decided by runtimeDepsOf over the same
-// env, so a toolchain-runtime soname is covered by a declaration or by that
-// announcement and by nothing else.
-func auditNeededFor(install, store, project string, env []moustache.Dep, declared map[string]bool, runtimeOf func(string) []string) []string {
+// toolchain (what the wrapper really linked in, build.Result.Toolchain), so a
+// toolchain-runtime soname is covered by a declaration or by that announcement
+// and by nothing else. env stays the declared dependency prefixes, which is
+// where providers are looked up.
+func auditNeededFor(install, store, project string, env []moustache.Dep, toolchain []string, declared map[string]bool, runtimeOf func(string) []string) []string {
 	var out []string
 	self, err := providedSonames(install)
 	if err != nil {
@@ -433,7 +435,7 @@ func auditNeededFor(install, store, project string, env []moustache.Dep, declare
 			// deliberate, since the artifact would have to be run to tell.
 			s = filepath.Base(s)
 			key := rel + "\x00" + s
-			if self[s] || have[s] || isCoveredImplicit(s, declared, project, env) || seen[key] {
+			if self[s] || have[s] || isCoveredImplicit(s, declared, project, toolchain) || seen[key] {
 				continue
 			}
 			seen[key] = true
@@ -499,9 +501,9 @@ func (f *factory) auditNeededOf(rec *pantry.Recipe, proj string, res build.Resul
 		}
 		return out
 	}
-	// What publish will announce is runtimeDepsOf over this build's BuildEnv, the
+	// What publish will announce is runtimeDepsOf over this build's Toolchain, the
 	// very function the audit calls per soname: the two agree by construction.
-	findings := auditNeededFor(res.Install, config.ZpkgDir(), proj, res.BuildEnv, declaredRuntime(rec, f.tgt, res.Version), runtimeOf)
+	findings := auditNeededFor(res.Install, config.ZpkgDir(), proj, res.BuildEnv, res.Toolchain, declaredRuntime(rec, f.tgt, res.Version), runtimeOf)
 	if len(findings) == 0 {
 		return nil
 	}

@@ -3,6 +3,7 @@ package buildscript
 import (
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/go-zpkg/zpkb/target"
@@ -389,6 +390,43 @@ func (o WrapOptions) depPlus() string {
 // others. A fresh copy each call; the order is the order they are injected.
 func ZpkxAmbientProjects() []string {
 	return []string{"gnu.org/glibc", "kernel.org/linux-headers", "gnu.org/binutils", "libcxx.llvm.org"}
+}
+
+// ZpkxBuildOnlyProjects are the ambient projects the toolchain needs only while
+// BUILDING: no binary it produces NEEDs them at run time. A project of
+// ZpkxAmbientProjects not named here is a runtime project.
+func ZpkxBuildOnlyProjects() []string {
+	return []string{"kernel.org/linux-headers", "gnu.org/binutils"}
+}
+
+// ActualToolchainRuntime is the set of runtime projects the wrapper REALLY
+// links into this build's products, decided exactly as the wrapper decides it
+// (go-zpkg/zpkb#619, #620 review): nothing unless the build is linux under
+// --libc=zpkx; then glibc, and libcxx.llvm.org only when the store holds one
+// (the wrapper's ZPKB_LIBCXX_PREFIX glob, `$ZPKG_DIR/libcxx.llvm.org/v[0-9]*`),
+// else the libstdc++/libgcc fallback (LibstdcxxFallbackProjects).
+//
+// ⛔ NOT read from the recipe's declared dependencies: the wrapper adds glibc
+// and libcxx to every build whether or not the recipe names them, so the
+// declared closure (Plan.BuildEnv) does not hold what was linked.
+func ActualToolchainRuntime(zpkgDir string, libcZpkx bool, platform string) []string {
+	if !libcZpkx || platform != "linux" {
+		return nil
+	}
+	var out []string
+	for _, p := range ZpkxAmbientProjects() {
+		if slices.Contains(ZpkxBuildOnlyProjects(), p) {
+			continue
+		}
+		if p == "libcxx.llvm.org" {
+			if m, _ := filepath.Glob(filepath.Join(zpkgDir, p, "v[0-9]*")); len(m) == 0 {
+				out = append(out, LibstdcxxFallbackProjects()...)
+				continue
+			}
+		}
+		out = append(out, p)
+	}
+	return out
 }
 
 // LibstdcxxFallbackProjects are the projects whose libraries the wrapper links

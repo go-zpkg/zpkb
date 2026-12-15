@@ -208,6 +208,9 @@ type Result struct {
 	// dependencies, and the test harness), which is a true statement rather
 	// than a missing one.
 	BuildEnv []moustache.Dep
+	// Toolchain is Plan.Toolchain: the runtime projects the wrapper really
+	// linked in, which BuildEnv (declared dependencies only) does not hold.
+	Toolchain []string
 }
 
 // Plan is everything a build is decided by, settled before anything is built:
@@ -237,9 +240,16 @@ type Plan struct {
 	// an OCI tag can both hold. ⛔ NOT A SECOND DEFINITION — it is read off
 	// Concrete, so the prefix, the tag and the annotation cannot disagree.
 	SpecHash string
-	// BuildEnv is the closure as resolved: the compiler, its libc and every
-	// tool the recipe invoked, at the versions actually used.
+	// BuildEnv is the closure as resolved from the recipe's DECLARED
+	// dependencies, at the versions actually used. ⛔ It does NOT hold the
+	// toolchain the wrapper adds on its own (glibc, libcxx): see Toolchain.
 	BuildEnv []moustache.Dep
+	// Toolchain is the runtime projects the wrapper really links into this
+	// build's products (buildscript.ActualToolchainRuntime): glibc under zpkx,
+	// libcxx.llvm.org only when the store has it, else the gcc fallback.
+	// Recorded here, from the wrapper's own decision, because BuildEnv cannot
+	// answer it (go-zpkg/zpkb#619, #620 review).
+	Toolchain []string
 
 	deps     []string
 	toolDeps []string
@@ -306,6 +316,7 @@ func (r *Runner) Plan(recipe *pantry.Recipe, project, constraint string, tgt tar
 	// degrades to version-level precision for that edge and no further, and
 	// it repairs itself as the registry is rebuilt. Said plainly rather than
 	// hidden: a hash is only as sharp as what it is taken over.
+	p.Toolchain = buildscript.ActualToolchainRuntime(config.ZpkgDir(), r.LibcMode == "zpkx", tgt.Platform)
 	c, err := concreteOf(recipe, tgt, p.BuildEnv, libcChoice{Mode: r.LibcMode, Version: r.Glibc})
 	if err != nil {
 		return p, fmt.Errorf("build identity: %w", err)
@@ -338,7 +349,7 @@ func (r *Runner) Build(recipe *pantry.Recipe, project, constraint string, tgt, h
 
 // BuildPlan runs the pipeline for a plan already settled.
 func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, host target.Target, distOut string) (Result, error) {
-	res := Result{Version: p.Version, BuildEnv: p.BuildEnv, SpecHash: p.SpecHash, Concrete: p.Concrete}
+	res := Result{Version: p.Version, BuildEnv: p.BuildEnv, Toolchain: p.Toolchain, SpecHash: p.SpecHash, Concrete: p.Concrete}
 	version, tag := p.Version, p.Tag
 	deps, toolDeps, depToks := p.deps, p.toolDeps, p.depToks
 	fromHost, selfDropped := p.fromHost, p.selfDropped

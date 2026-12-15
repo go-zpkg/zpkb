@@ -14,7 +14,6 @@ import (
 
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/buildscript"
-	"github.com/go-zpkg/zpkb/moustache"
 )
 
 // elfNeeding is an ELF64 whose DT_NEEDED names the given sonames.
@@ -53,49 +52,28 @@ func encodedTar(t *testing.T, ext string, members map[string][]byte) []byte {
 	return gzBytes(tb)
 }
 
-// envOf is a BuildEnv holding the named projects.
-func envOf(projects ...string) []moustache.Dep {
-	var env []moustache.Dep
-	for _, p := range projects {
-		env = append(env, moustache.Dep{Project: p})
-	}
-	return env
-}
+// envOf is a toolchain holding the named projects.
+func envOf(projects ...string) []string { return projects }
 
-// A build under the default toolchain: glibc and libcxx both staged.
+// A build under the default toolchain: glibc and libcxx both linked in.
 var fullToolchain = envOf("gnu.org/glibc", "libcxx.llvm.org")
 
-// The toolchain's runtime is DERIVED from its one declaration: whatever
-// ZpkxAmbientProjects injects is runtime unless it is named build-only, so a
-// fifth member cannot be added there and missed here.
-func TestToolchainRuntimeProjectsAreDerivedFromTheAmbientDeclaration(t *testing.T) {
-	got := ToolchainRuntimeProjects()
-	want := []string{"gnu.org/glibc", "libcxx.llvm.org"}
-	if !slices.Equal(got, want) {
-		t.Fatalf("ToolchainRuntimeProjects = %v, want %v", got, want)
-	}
-	for _, p := range got {
-		if !slices.Contains(buildscript.ZpkxAmbientProjects(), p) {
-			t.Errorf("%s is a runtime project but not an ambient one", p)
-		}
-	}
-}
+// A build whose store had no libcxx: the wrapper links the gcc fallback.
+var noLibcxxToolchain = append(envOf("gnu.org/glibc"), buildscript.LibstdcxxFallbackProjects()...)
 
-// The environment is the ambient runtime projects the build HAD; when libcxx was
-// not staged the libstdc++/libgcc fallback the wrapper links instead is part of
-// it, and when libcxx was staged it is not. Build-only projects are never in it.
+// The environment is exactly the toolchain the build recorded, nothing added
+// and nothing taken (it used to be derived from the declared BuildEnv).
 func TestToolchainEnvironment(t *testing.T) {
 	for name, c := range map[string]struct {
-		env  []moustache.Dep
-		want []string
+		toolchain []string
+		want      []string
 	}{
-		"full":        {envOf("gnu.org/glibc", "libcxx.llvm.org", "gnu.org/binutils"), []string{"gnu.org/glibc", "libcxx.llvm.org"}},
-		"no libcxx":   {envOf("gnu.org/glibc", "kernel.org/linux-headers"), []string{"gnu.org/gcc", "gnu.org/gcc/libstdcxx", "gnu.org/glibc"}},
-		"empty":       {nil, []string{"gnu.org/gcc", "gnu.org/gcc/libstdcxx"}},
-		"libcxx only": {envOf("libcxx.llvm.org"), []string{"libcxx.llvm.org"}},
+		"full":     {fullToolchain, []string{"gnu.org/glibc", "libcxx.llvm.org"}},
+		"fallback": {noLibcxxToolchain, []string{"gnu.org/gcc", "gnu.org/gcc/libstdcxx", "gnu.org/glibc"}},
+		"empty":    {nil, nil},
 	} {
 		var got []string
-		for p := range toolchainEnvironment(c.env) {
+		for p := range toolchainEnvironment(c.toolchain) {
 			got = append(got, p)
 		}
 		slices.Sort(got)
@@ -124,14 +102,14 @@ func TestRuntimeDepsOf(t *testing.T) {
 	for name, c := range map[string]struct {
 		needed  []string
 		project string
-		env     []moustache.Dep
+		env     []string
 		want    []string
 	}{
 		"mapped and in the environment": {[]string{"libc.so.6", "libc++.so.1"}, "acme.org/tool", fullToolchain, []string{"gnu.org/glibc", "libcxx.llvm.org"}},
 		"path form counts":              {[]string{"/opt/x/lib/libc++.so.1"}, "acme.org/tool", fullToolchain, []string{"libcxx.llvm.org"}},
 		"libcxx not staged":             {[]string{"libc++.so.1"}, "acme.org/tool", envOf("gnu.org/glibc"), nil},
 		"not mapped":                    {[]string{"libz.so.1", "libunknown.so.9"}, "acme.org/tool", fullToolchain, nil},
-		"fallback announced":            {[]string{"libstdc++.so.6", "libgcc_s.so.1", "libc.so.6"}, "acme.org/tool", envOf("gnu.org/glibc"), []string{"gnu.org/gcc", "gnu.org/gcc/libstdcxx", "gnu.org/glibc"}},
+		"fallback announced":            {[]string{"libstdc++.so.6", "libgcc_s.so.1", "libc.so.6"}, "acme.org/tool", noLibcxxToolchain, []string{"gnu.org/gcc", "gnu.org/gcc/libstdcxx", "gnu.org/glibc"}},
 		"deduplicated and sorted":       {[]string{"libm.so.6", "libc.so.6", "libc++.so.1", "libc++abi.so.1"}, "acme.org/tool", fullToolchain, []string{"gnu.org/glibc", "libcxx.llvm.org"}},
 	} {
 		got := runtimeDepsOf(c.needed, c.project, c.env)
@@ -174,9 +152,9 @@ func TestRuntimeDepsOfNeverAnnouncesTheArtifactToItself(t *testing.T) {
 // soname is the disagreement the #620 review found.
 func TestAuditAndWriterAgreeBySharedFunction(t *testing.T) {
 	sonames := []string{"libc.so.6", "libc++.so.1", "libc++abi.so.1", "libstdc++.so.6", "libgcc_s.so.1", "libquadmath.so.0", "libgomp.so.1"}
-	for envName, env := range map[string][]moustache.Dep{
+	for envName, env := range map[string][]string{
 		"full":      fullToolchain,
-		"no libcxx": envOf("gnu.org/glibc"),
+		"no libcxx": noLibcxxToolchain,
 		"empty":     nil,
 	} {
 		for _, s := range sonames {
@@ -184,7 +162,7 @@ func TestAuditAndWriterAgreeBySharedFunction(t *testing.T) {
 			install := filepath.Join(store, "app.example", "v1-aa")
 			writeELFProgNeeded(t, filepath.Join(install, "bin", "tool"), s)
 			announced := len(runtimeDepsOf([]string{s}, "app.example", env)) > 0
-			findings := auditNeededFor(install, store, "app.example", env, nil, nil)
+			findings := auditNeededFor(install, store, "app.example", nil, env, nil, nil)
 			if announced == hasCode(findings, codeNeededUndeclared) {
 				t.Errorf("%s / %s: announced=%v but findings=%q", envName, s, announced, findings)
 			}
@@ -257,11 +235,11 @@ func TestRuntimeDepsFromTarballReadsAPathFormNeeded(t *testing.T) {
 // writer announces it (the artifact carries), with no recipe declaration
 // (#620 review, finding 2).
 func TestLibstdcxxFallbackIsAnnouncedAndCovered(t *testing.T) {
-	env := envOf("gnu.org/glibc")
+	env := noLibcxxToolchain
 	store := t.TempDir()
 	install := filepath.Join(store, "app.example", "v1-aa")
 	writeELFNeeded(t, filepath.Join(install, "bin", "tool"), "libstdc++.so.6", "libgcc_s.so.1", "libc.so.6")
-	if got := auditNeededFor(install, store, "app.example", env, nil, nil); len(got) != 0 {
+	if got := auditNeededFor(install, store, "app.example", nil, env, nil, nil); len(got) != 0 {
 		t.Errorf("the toolchain's own libstdc++ fallback is refused: %q", got)
 	}
 	tb := gzBytes(tarBytes(map[string][]byte{"bin/tool": elfNeeding(t, "libstdc++.so.6", "libgcc_s.so.1", "libc.so.6")}))
@@ -277,7 +255,7 @@ func TestLibstdcxxFallbackIsAnnouncedAndCovered(t *testing.T) {
 	}
 	// With libcxx staged the build links libc++, so libstdc++ is NOT in the
 	// toolchain environment and a binary NEEDing it is refused.
-	if got := auditNeededFor(install, store, "app.example", fullToolchain, nil, nil); !hasCode(got, codeNeededUndeclared) {
+	if got := auditNeededFor(install, store, "app.example", nil, fullToolchain, nil, nil); !hasCode(got, codeNeededUndeclared) {
 		t.Errorf("libstdc++ under a libc++ toolchain must be undeclared: %q", got)
 	}
 }
@@ -411,7 +389,7 @@ func TestRuntimeDepsFromTarballRefusesWhatItCannotRead(t *testing.T) {
 
 // publishWith publishes tarball bytes through a stubbed push and returns the
 // annotations of the manifest and the publish error.
-func publishWith(t *testing.T, content []byte, env []moustache.Dep) (map[string]string, error) {
+func publishWith(t *testing.T, content []byte, env []string) (map[string]string, error) {
 	t.Helper()
 	var got map[string]string
 	oldPush := ociPush
@@ -426,7 +404,7 @@ func publishWith(t *testing.T, content []byte, env []moustache.Dep) (map[string]
 	}
 	_, _, err := publishArtifact(publishOptions{
 		Dist: "oci://example.invalid/x", Project: "acme.org/tool", Version: "1.0.0",
-		OS: "linux", Arch: "aarch64", Path: p, BuildEnv: env,
+		OS: "linux", Arch: "aarch64", Path: p, Toolchain: env,
 	})
 	return got, err
 }

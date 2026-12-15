@@ -491,6 +491,12 @@ type publishOptions struct {
 	// `bk publish` on an artifact this process did not build — the same honest
 	// gap as Source, and for the same reason.
 	BuildEnv []moustache.Dep
+	// Toolchain is the runtime projects the wrapper really linked into this
+	// build (build.Result.Toolchain): the environment the runtime-deps writer
+	// announces from. ⛔ Not BuildEnv, which holds only the recipe's declared
+	// dependencies. Empty for `bk publish` on an artifact this process did not
+	// build: nothing is announced then.
+	Toolchain []string
 	// Advisories is the advisory tree to look this project up in. Empty means
 	// no VEX document is attached, which is the honest state for a project
 	// nobody has triaged.
@@ -619,7 +625,7 @@ func publishArtifact(o publishOptions) (string, ocispec.Descriptor, error) {
 	// its ELFs' DT_NEEDED (go-zpkg/zpkb#619). Unlike the ABI above this is the
 	// artifact's DECLARATION of what it needs: one that cannot be written is
 	// REFUSED, not logged, or the artifact would reach consumers undeclared.
-	deps, err := runtimeDepsFromTarball(o.Project, tarball, ext, o.BuildEnv)
+	deps, err := runtimeDepsFromTarball(o.Project, tarball, ext, o.Toolchain)
 	if err != nil {
 		return "", ocispec.Descriptor{}, fmt.Errorf("%s: could not read the runtime dependencies of %s %s: %w; see docs/refusal-codes.md", codeRuntimeDepsUnwritable, o.Project, o.Version, err)
 	}

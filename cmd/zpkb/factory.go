@@ -1120,8 +1120,8 @@ func (f *factory) buildOne(rec *pantry.Recipe, proj, ver string) {
 			// which the later publish needs for the tag.
 			if err := f.stage.addBuilt(f.artifacts, publishOptions{
 				Project: proj, Version: publishVersion, OS: f.osn, Arch: f.arch,
-				Path: res.ArtifactPath, Glibc: f.glibc, Source: res.Source, BuildEnv: res.BuildEnv,
-				Origin:   provOrigin{Bootstrap: boolParam(f.runner.Bootstrap), Sovereign: f.sovereign, Dist: f.dist},
+				Path: res.ArtifactPath, Glibc: f.glibc, Source: res.Source, BuildEnv: res.BuildEnv, Toolchain: res.Toolchain,
+				Origin:  provOrigin{Bootstrap: boolParam(f.runner.Bootstrap), Sovereign: f.sovereign, Dist: f.dist},
 				Concrete: res.Concrete,
 			}); err != nil {
 				f.fail(proj, res.Version, "stage", err)
@@ -1150,7 +1150,7 @@ func (f *factory) buildOne(rec *pantry.Recipe, proj, ver string) {
 		Dist: f.dist, Project: proj, Version: publishVersion,
 		OS: f.osn, Arch: f.arch, Path: res.ArtifactPath,
 		Glibc: f.glibc, Key: f.key, Time: f.when,
-		Source: res.Source, BuildEnv: res.BuildEnv,
+		Source: res.Source, BuildEnv: res.BuildEnv, Toolchain: res.Toolchain,
 		Advisories: f.advisories,
 		// ⛔ STATED, not inferred from an empty BuildEnv. A bootstrap build
 		// resolves no artifacts, so its BuildEnv is empty — but so is one for a

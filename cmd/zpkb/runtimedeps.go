@@ -10,8 +10,6 @@ import (
 	"slices"
 
 	"github.com/go-zpkg/artifact"
-	"github.com/go-zpkg/zpkb/buildscript"
-	"github.com/go-zpkg/zpkb/moustache"
 )
 
 // codeRuntimeDepsUnwritable is the stable code (docs/refusal-codes.md) of a
@@ -20,42 +18,18 @@ import (
 // one: the artifact would reach consumers with the guess #619 retires.
 const codeRuntimeDepsUnwritable = "PUBLISH-RUNTIMEDEPS-UNWRITABLE"
 
-// ToolchainRuntimeProjects are the projects of the ambient toolchain that a
-// BUILT program needs again at RUN time: the libraries the toolchain's compiler
-// links into every binary it produces.
-//
-// Derived from buildscript.ZpkxAmbientProjects, not listed a second time: that
-// slice is the toolchain's one declaration of what it injects, and a fifth
-// member added there must not be missed here. What is subtracted is what the
-// toolchain needs only while BUILDING (kernel headers, binutils); those are
-// named once, below, and a project not named stays a runtime project.
-func ToolchainRuntimeProjects() []string {
-	buildOnly := []string{"kernel.org/linux-headers", "gnu.org/binutils"}
-	var out []string
-	for _, p := range buildscript.ZpkxAmbientProjects() {
-		if !slices.Contains(buildOnly, p) {
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 // toolchainEnvironment is the set of toolchain-runtime projects THIS build had:
-// the ambient runtime projects present in its BuildEnv (libcxx only when it was
-// staged) and, when libcxx was not, the libstdc++/libgcc fallback the wrapper
-// links instead (buildscript.LibstdcxxFallbackProjects).
-func toolchainEnvironment(buildEnv []moustache.Dep) map[string]bool {
-	runtime := ToolchainRuntimeProjects()
-	env := map[string]bool{}
-	for _, d := range buildEnv {
-		if slices.Contains(runtime, d.Project) {
-			env[d.Project] = true
-		}
-	}
-	if !env["libcxx.llvm.org"] {
-		for _, p := range buildscript.LibstdcxxFallbackProjects() {
-			env[p] = true
-		}
+// what the wrapper really linked in, as recorded by the build
+// (build.Result.Toolchain, from buildscript.ActualToolchainRuntime).
+//
+// ⛔ NOT derived from the build's BuildEnv: that holds only the recipe's
+// DECLARED dependencies, while the wrapper adds glibc and libcxx to every zpkx
+// build on its own, so a BuildEnv-derived environment announced nothing for a
+// recipe that did not name them (go-zpkg/zpkb#620 review).
+func toolchainEnvironment(toolchain []string) map[string]bool {
+	env := make(map[string]bool, len(toolchain))
+	for _, p := range toolchain {
+		env[p] = true
 	}
 	return env
 }
@@ -70,8 +44,8 @@ func toolchainEnvironment(buildEnv []moustache.Dep) map[string]bool {
 // artifact.ImplicitSonameProject, and kept ONLY when that project was in this
 // build's toolchain environment and is not the artifact's own project. The
 // result is sorted and deduplicated.
-func runtimeDepsOf(needed []string, project string, buildEnv []moustache.Dep) []string {
-	env := toolchainEnvironment(buildEnv)
+func runtimeDepsOf(needed []string, project string, toolchain []string) []string {
+	env := toolchainEnvironment(toolchain)
 	seen := map[string]bool{}
 	for _, s := range needed {
 		p := artifact.ImplicitSonameProject(filepath.Base(s))
@@ -97,7 +71,7 @@ var formatRuntimeDeps = artifact.FormatRuntimeDeps
 //
 // Memory is bounded: a tar entry is read only when its first four bytes are the
 // ELF magic, at most neededMaxELFBytes of it, and at most neededMaxELFs of them.
-func runtimeDepsFromTarball(project string, tarball []byte, ext string, buildEnv []moustache.Dep) ([]string, error) {
+func runtimeDepsFromTarball(project string, tarball []byte, ext string, toolchain []string) ([]string, error) {
 	r, closeFn, err := artifact.Decompressor(ext, bytes.NewReader(tarball))
 	if err != nil {
 		return nil, err
@@ -145,5 +119,5 @@ func runtimeDepsFromTarball(project string, tarball []byte, ext string, buildEnv
 	if !errors.Is(err, io.EOF) {
 		return nil, err
 	}
-	return runtimeDepsOf(all, project, buildEnv), nil
+	return runtimeDepsOf(all, project, toolchain), nil
 }

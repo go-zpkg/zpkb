@@ -189,12 +189,12 @@ func TestAuditNeededAnnouncedOrDeclaredImplicitRootIsCovered(t *testing.T) {
 	writeELFNeeded(t, filepath.Join(install, "bin", "tool"), "libc++.so.1", "libcrypt.so.2", "linux-vdso.so.1")
 	for name, c := range map[string]struct {
 		declared map[string]bool
-		env      []moustache.Dep
+		env      []string
 	}{
-		"announced": {nil, []moustache.Dep{{Project: "libcxx.llvm.org"}}},
+		"announced": {nil, []string{"libcxx.llvm.org"}},
 		"declared":  {map[string]bool{"libcxx.llvm.org": true}, nil},
 	} {
-		got := auditNeededFor(install, store, "app.example", c.env, c.declared, nil)
+		got := auditNeededFor(install, store, "app.example", nil, c.env, c.declared, nil)
 		if len(got) != 1 || !strings.Contains(got[0], "libcrypt.so.2") {
 			t.Errorf("%s: only libcrypt is undeclared: %q", name, got)
 		}
