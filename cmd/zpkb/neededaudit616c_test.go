@@ -194,3 +194,74 @@ func TestProjectEnvRecipeOfUnloadableIsNil(t *testing.T) {
 		t.Errorf("an unloadable merged recipe is nil, got %v", r)
 	}
 }
+
+// A big-endian ELF64 header whose type is ET_DYN is a shared object too (the
+// type is the second byte of the two, not the first).
+func TestIsSharedObjectBigEndian(t *testing.T) {
+	h := make([]byte, 64)
+	copy(h, "\x7fELF")
+	h[4], h[5] = 2, 2 // ELFCLASS64, ELFDATA2MSB
+	h[17] = 3         // ET_DYN, big endian
+	p := filepath.Join(t.TempDir(), "libbe.so.1")
+	if err := os.WriteFile(p, h, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if !isSharedObject(p) {
+		t.Error("a big-endian ET_DYN is a shared object")
+	}
+	h[17], h[16] = 2, 3 // ET_EXEC in the low byte, 3 in the wrong one
+	if err := os.WriteFile(p, h, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if isSharedObject(p) {
+		t.Error("a big-endian ET_EXEC is not a shared object")
+	}
+}
+
+// A static executable (no PT_DYNAMIC, no sections) needs nothing, and says so
+// without an error.
+func TestElfNeededStaticExecutableNeedsNothing(t *testing.T) {
+	h := make([]byte, 64)
+	copy(h, "\x7fELF")
+	h[4], h[5], h[6] = 2, 1, 1               // ELFCLASS64, little endian, EV_CURRENT
+	binary.LittleEndian.PutUint16(h[16:], 2) // ET_EXEC
+	binary.LittleEndian.PutUint16(h[18:], 62)
+	binary.LittleEndian.PutUint32(h[20:], 1)
+	binary.LittleEndian.PutUint16(h[52:], 64)
+	p := filepath.Join(t.TempDir(), "static")
+	if err := os.WriteFile(p, h, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, isELF, err := elfNeeded(p)
+	if err != nil || !isELF || len(got) != 0 {
+		t.Errorf("a static executable needs nothing: %v isELF=%v err=%v", got, isELF, err)
+	}
+}
+
+// A 32-bit dynamic segment has 8-byte entries; one DT_NULL ends it.
+func TestElfNeededELF32EmptyDynamicSegment(t *testing.T) {
+	b := make([]byte, 52+32+8)
+	copy(b, "\x7fELF")
+	b[4], b[5], b[6] = 1, 1, 1 // ELFCLASS32, little endian, EV_CURRENT
+	le := binary.LittleEndian
+	le.PutUint16(b[16:], 3) // ET_DYN
+	le.PutUint16(b[18:], 3)
+	le.PutUint32(b[20:], 1)
+	le.PutUint32(b[28:], 52) // e_phoff
+	le.PutUint16(b[40:], 52) // e_ehsize
+	le.PutUint16(b[42:], 32) // e_phentsize
+	le.PutUint16(b[44:], 1)  // e_phnum
+	ph := b[52:]
+	le.PutUint32(ph[0:], 2)  // PT_DYNAMIC
+	le.PutUint32(ph[4:], 84) // p_offset
+	le.PutUint32(ph[16:], 8) // p_filesz
+	le.PutUint32(ph[20:], 8) // p_memsz
+	p := filepath.Join(t.TempDir(), "lib32.so.1")
+	if err := os.WriteFile(p, b, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, isELF, err := elfNeeded(p)
+	if err != nil || !isELF || len(got) != 0 {
+		t.Errorf("an empty 32-bit dynamic table needs nothing: %v isELF=%v err=%v", got, isELF, err)
+	}
+}
