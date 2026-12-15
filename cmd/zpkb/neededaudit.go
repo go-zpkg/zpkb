@@ -418,14 +418,9 @@ func auditNeededFor(install, store, project string, env []moustache.Dep, toolcha
 			tooMany = true
 			return filepath.SkipAll
 		}
-		info, err := d.Info()
-		if err != nil {
-			// Unknown mode: keep the file, so elfNeeded reports the failure.
-			elfs = append(elfs, p)
-			return nil
-		}
 		rel, _ := filepath.Rel(install, p)
-		if neededAuditReaches(filepath.ToSlash(rel), info.Mode()) {
+		// A mode that cannot be read keeps the file, so elfNeeded reports it.
+		if info, err := d.Info(); err != nil || neededAuditReaches(filepath.ToSlash(rel), info.Mode()) {
 			elfs = append(elfs, p)
 		}
 		return nil
