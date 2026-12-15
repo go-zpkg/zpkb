@@ -192,6 +192,16 @@ original pantry (go-zpkg/packages#597).
 Fix: replace the link with a real directory or file in the tree, or copy the
 pantry with links dereferenced or dropped.
 
+## OVERRIDES-PATH-ESCAPE
+
+`overrides.Apply` returns an error, before writing or resetting anything, when a
+path an override patch touches is absolute or, once cleaned, climbs out of
+`Root` with a `..` component (`../x`, `projects/../../x`). The message quotes the
+path. An override is a diff against the pantry root; a path that leaves it would
+write into another tree.
+
+Fix: correct the patch so every path is relative and stays below the pantry root.
+
 ## LOCK-TAG-MISMATCH
 
 `zpkb factory` refuses a pin whose lock tag does not derive to the pinned

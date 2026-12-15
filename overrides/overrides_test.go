@@ -471,3 +471,49 @@ func TestRefuseLinksMissingComponent(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestApplyRefusesPathEscape: a touched path that is absolute or climbs out of
+// the root refuses the run before any reset or write; the outside file is
+// byte-identical and an innocent earlier patch does not land.
+func TestApplyRefusesPathEscape(t *testing.T) {
+	for name, p := range map[string]string{
+		"dotdot":   "../x",
+		"embedded": "a/../../x",
+		"deep":     "projects/../../../x",
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := initPantry(t)
+			target := writeFile(t, filepath.Dir(root), "x", recipe)
+			t.Cleanup(func() { os.Remove(target) })
+			dir := t.TempDir()
+			writeFile(t, dir, "a-foo.patch", modPatch)
+			writeFile(t, dir, "z-esc.patch", "--- a/"+p+"\n+++ b/"+p+"\n@@ -1,2 +1,2 @@\n dependencies:\n-  openssl.org: ^1.1\n+  openssl.org: ^3\n")
+			_, err := Apply(Options{Dir: dir, Root: root})
+			if err == nil || !strings.Contains(err.Error(), "OVERRIDES-PATH-ESCAPE") {
+				t.Fatalf("got %v, want OVERRIDES-PATH-ESCAPE", err)
+			}
+			if got := read(t, target); got != recipe {
+				t.Fatalf("outside file changed: %q", got)
+			}
+			if got := read(t, filepath.Join(root, "projects/foo.org/package.yml")); got != recipe {
+				t.Fatalf("a refused run wrote in the tree: %q", got)
+			}
+		})
+	}
+}
+
+// TestRefuseEscapesAbsolute: go-gitdiff normalises "a//abs" to a relative name,
+// so an absolute path cannot arrive through a parsed patch; the refusal still
+// holds for any caller of the check.
+func TestRefuseEscapesAbsolute(t *testing.T) {
+	for _, p := range []string{"/etc/x", "..", "../x", "projects/../../x"} {
+		if err := refuseEscapes([]string{p}); err == nil || !strings.Contains(err.Error(), "OVERRIDES-PATH-ESCAPE") {
+			t.Errorf("%q: got %v", p, err)
+		}
+	}
+	for _, p := range []string{"projects/a/package.yml", "a/../b", "..x/y"} {
+		if err := refuseEscapes([]string{p}); err != nil {
+			t.Errorf("%q: %v", p, err)
+		}
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -135,6 +136,9 @@ func Apply(o Options) (Result, error) {
 
 	// Refuse before the first byte is written (the reset below writes too): a
 	// link anywhere on a target path would carry the write out of the tree.
+	if err := refuseEscapes(touched); err != nil {
+		return res, err
+	}
 	if err := refuseLinks(o.Root, touched); err != nil {
 		return res, err
 	}
@@ -170,6 +174,19 @@ func Apply(o Options) (Result, error) {
 		res.Applied = append(res.Applied, p.name)
 	}
 	return res, nil
+}
+
+// refuseEscapes returns an OVERRIDES-PATH-ESCAPE refusal when a root-relative
+// path in rels is absolute or, cleaned, climbs out of the root with "..".
+func refuseEscapes(rels []string) error {
+	for _, rel := range rels {
+		slash := filepath.ToSlash(rel)
+		clean := path.Clean(slash)
+		if strings.HasPrefix(slash, "/") || filepath.IsAbs(rel) || clean == ".." || strings.HasPrefix(clean, "../") {
+			return fmt.Errorf("OVERRIDES-PATH-ESCAPE: %q is absolute or leaves the pantry root; overrides write only below it (nothing was written)", rel)
+		}
+	}
+	return nil
 }
 
 // refuseLinks returns an OVERRIDES-SYMLINK refusal when any component of any
