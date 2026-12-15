@@ -413,3 +413,61 @@ func TestApplyFilesNoPath(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestApplyRefusesSymlinks: a link at any component below the root refuses the
+// whole run, writes nothing (not even an innocent earlier patch) and leaves
+// the file outside the tree byte-identical.
+func TestApplyRefusesSymlinks(t *testing.T) {
+	for _, tc := range []string{"dir", "file", "second-patch-dir"} {
+		t.Run(tc, func(t *testing.T) {
+			root := initPantry(t)
+			outside := t.TempDir()
+			target := writeFile(t, outside, "foo.org/package.yml", recipe)
+			pdir := filepath.Join(root, "projects", "foo.org")
+			switch tc {
+			case "dir", "second-patch-dir":
+				if err := os.RemoveAll(pdir); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(outside, "foo.org"), pdir); err != nil {
+					t.Fatal(err)
+				}
+			case "file":
+				p := filepath.Join(pdir, "package.yml")
+				if err := os.Remove(p); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, p); err != nil {
+					t.Fatal(err)
+				}
+			}
+			dir := t.TempDir()
+			if tc == "second-patch-dir" {
+				writeFile(t, root, "projects/bar.org/package.yml", recipe)
+				writeFile(t, dir, "a-bar.patch", strings.ReplaceAll(modPatch, "foo.org", "bar.org"))
+			}
+			writeFile(t, dir, "foo.patch", modPatch)
+
+			_, err := Apply(Options{Dir: dir, Root: root})
+			if err == nil || !strings.Contains(err.Error(), "OVERRIDES-SYMLINK") || !strings.Contains(err.Error(), "foo.org") {
+				t.Fatalf("got %v, want OVERRIDES-SYMLINK naming the path", err)
+			}
+			if got := read(t, target); got != recipe {
+				t.Fatalf("outside file changed: %q", got)
+			}
+			if tc == "second-patch-dir" {
+				if got := read(t, filepath.Join(root, "projects/bar.org/package.yml")); got != recipe {
+					t.Fatalf("a refused run still wrote bar.org: %q", got)
+				}
+			}
+		})
+	}
+}
+
+// TestRefuseLinksMissingComponent: a path whose components do not exist yet
+// (a new recipe) is not a link.
+func TestRefuseLinksMissingComponent(t *testing.T) {
+	if err := refuseLinks(t.TempDir(), []string{"projects/new.org/package.yml"}); err != nil {
+		t.Fatal(err)
+	}
+}
