@@ -208,8 +208,9 @@ type Result struct {
 	// dependencies, and the test harness), which is a true statement rather
 	// than a missing one.
 	BuildEnv []moustache.Dep
-	// Toolchain is Plan.Toolchain: the runtime projects the wrapper really
-	// linked in, which BuildEnv (declared dependencies only) does not hold.
+	// Toolchain is the runtime projects the wrapper really linked in, read
+	// after the build script ran (buildscript.ActualToolchainRuntime); BuildEnv
+	// (declared dependencies only) does not hold them. Empty on a failed build.
 	Toolchain []string
 }
 
@@ -242,14 +243,11 @@ type Plan struct {
 	SpecHash string
 	// BuildEnv is the closure as resolved from the recipe's DECLARED
 	// dependencies, at the versions actually used. ⛔ It does NOT hold the
-	// toolchain the wrapper adds on its own (glibc, libcxx): see Toolchain.
+	// toolchain the wrapper adds on its own (glibc, libcxx), and the Plan does
+	// not either: whether libcxx is in the store is only settled once the build
+	// script's first zpkx eval has installed it, so Result.Toolchain is read
+	// AFTER the script ran (go-zpkg/zpkb#619, #620 review).
 	BuildEnv []moustache.Dep
-	// Toolchain is the runtime projects the wrapper really links into this
-	// build's products (buildscript.ActualToolchainRuntime): glibc under zpkx,
-	// libcxx.llvm.org only when the store has it, else the gcc fallback.
-	// Recorded here, from the wrapper's own decision, because BuildEnv cannot
-	// answer it (go-zpkg/zpkb#619, #620 review).
-	Toolchain []string
 
 	deps     []string
 	toolDeps []string
@@ -316,7 +314,6 @@ func (r *Runner) Plan(recipe *pantry.Recipe, project, constraint string, tgt tar
 	// degrades to version-level precision for that edge and no further, and
 	// it repairs itself as the registry is rebuilt. Said plainly rather than
 	// hidden: a hash is only as sharp as what it is taken over.
-	p.Toolchain = buildscript.ActualToolchainRuntime(config.ZpkgDir(), r.LibcMode == "zpkx", tgt.Platform)
 	c, err := concreteOf(recipe, tgt, p.BuildEnv, libcChoice{Mode: r.LibcMode, Version: r.Glibc})
 	if err != nil {
 		return p, fmt.Errorf("build identity: %w", err)
@@ -349,7 +346,7 @@ func (r *Runner) Build(recipe *pantry.Recipe, project, constraint string, tgt, h
 
 // BuildPlan runs the pipeline for a plan already settled.
 func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, host target.Target, distOut string) (Result, error) {
-	res := Result{Version: p.Version, BuildEnv: p.BuildEnv, Toolchain: p.Toolchain, SpecHash: p.SpecHash, Concrete: p.Concrete}
+	res := Result{Version: p.Version, BuildEnv: p.BuildEnv, SpecHash: p.SpecHash, Concrete: p.Concrete}
 	version, tag := p.Version, p.Tag
 	deps, toolDeps, depToks := p.deps, p.toolDeps, p.depToks
 	fromHost, selfDropped := p.fromHost, p.selfDropped
@@ -686,6 +683,12 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 		}
 		return res, fmt.Errorf("run: %w%s", err, buildDirListing(paths.Build, err))
 	}
+	// ⛔ THE TOOLCHAIN IS READ HERE, AFTER THE SCRIPT, NOT AT PLAN TIME. The
+	// wrapper adds +libcxx.llvm.org to every zpkx eval and looks the store up
+	// for it only once that eval has installed it, so before the script ran a
+	// fresh store has no libcxx and the plan would say libstdc++ for a build
+	// that linked libc++. Same function the wrapper's decision is mirrored by.
+	res.Toolchain = buildscript.ActualToolchainRuntime(config.ZpkgDir(), r.LibcMode == "zpkx", tgt.Platform)
 	// Stage the completed +builddir tree onto the final versioned prefix. The
 	// build and its install step have already succeeded; only this atomic rename
 	// remains. If the destination prefix already exists — the same version got
