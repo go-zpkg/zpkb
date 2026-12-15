@@ -314,6 +314,12 @@ func TestRuntimeDepsFromTarballSkipsANonELFPastTheCap(t *testing.T) {
 
 // A codec the artifact package does not know is an error, never an empty read.
 func TestRuntimeDepsFromTarballRefusesAnUnknownCodec(t *testing.T) {
+	// Without the guard the nil reader panics; report it as a wrong answer.
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("an unknown codec panicked instead of being refused: %v", r)
+		}
+	}()
 	got, err := runtimeDepsFromTarball("acme.org/tool", gzBytes(tarBytes(map[string][]byte{"bin/x": elfNeeding(t, "libc.so.6")})), ".tar.bogus", fullToolchain)
 	if err == nil || got != nil {
 		t.Errorf("unknown codec: %v, %v", got, err)
