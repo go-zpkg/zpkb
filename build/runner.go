@@ -208,6 +208,10 @@ type Result struct {
 	// dependencies, and the test harness), which is a true statement rather
 	// than a missing one.
 	BuildEnv []moustache.Dep
+	// Toolchain is the runtime projects the wrapper really linked in, read
+	// after the build script ran (buildscript.ActualToolchainRuntime); BuildEnv
+	// (declared dependencies only) does not hold them. Empty on a failed build.
+	Toolchain []string
 }
 
 // Plan is everything a build is decided by, settled before anything is built:
@@ -237,8 +241,12 @@ type Plan struct {
 	// an OCI tag can both hold. ⛔ NOT A SECOND DEFINITION — it is read off
 	// Concrete, so the prefix, the tag and the annotation cannot disagree.
 	SpecHash string
-	// BuildEnv is the closure as resolved: the compiler, its libc and every
-	// tool the recipe invoked, at the versions actually used.
+	// BuildEnv is the closure as resolved from the recipe's DECLARED
+	// dependencies, at the versions actually used. ⛔ It does NOT hold the
+	// toolchain the wrapper adds on its own (glibc, libcxx), and the Plan does
+	// not either: whether libcxx is in the store is only settled once the build
+	// script's first zpkx eval has installed it, so Result.Toolchain is read
+	// AFTER the script ran (go-zpkg/zpkb#619, #620 review).
 	BuildEnv []moustache.Dep
 
 	deps     []string
@@ -675,6 +683,12 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 		}
 		return res, fmt.Errorf("run: %w%s", err, buildDirListing(paths.Build, err))
 	}
+	// ⛔ THE TOOLCHAIN IS READ HERE, AFTER THE SCRIPT, NOT AT PLAN TIME. The
+	// wrapper adds +libcxx.llvm.org to every zpkx eval and looks the store up
+	// for it only once that eval has installed it, so before the script ran a
+	// fresh store has no libcxx and the plan would say libstdc++ for a build
+	// that linked libc++. Same function the wrapper's decision is mirrored by.
+	res.Toolchain = buildscript.ActualToolchainRuntime(config.ZpkgDir(), r.LibcMode == "zpkx", tgt.Platform)
 	// Stage the completed +builddir tree onto the final versioned prefix. The
 	// build and its install step have already succeeded; only this atomic rename
 	// remains. If the destination prefix already exists — the same version got

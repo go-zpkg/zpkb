@@ -3,6 +3,7 @@ package main
 import (
 	"debug/elf"
 	"encoding/binary"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,14 +167,37 @@ func TestImplicitSonamesFollowTheArtifactModule(t *testing.T) {
 	}
 }
 
-// An implicit root (libcxx) needs no declaration: a consumer completes it.
-func TestAuditNeededImplicitRootNeedsNoDeclaration(t *testing.T) {
+// A toolchain-runtime soname (libcxx) is covered ONLY by an announcement (its
+// project was in the build's toolchain environment) or a declaration: with
+// neither, the audit answers BUILD-NEEDED-UNDECLARED (go-zpkg/zpkb#619; it used
+// to pass on the strength of the consumer's guess).
+func TestAuditNeededUnannouncedImplicitRootIsUndeclared(t *testing.T) {
 	store := t.TempDir()
 	install := filepath.Join(store, "app.example", "v1-aa")
 	writeELFNeeded(t, filepath.Join(install, "bin", "tool"), "libc++.so.1", "libcrypt.so.2")
 	got := auditNeeded(install, store, nil, nil, nil)
-	if len(got) != 1 || !strings.Contains(got[0], "libcrypt.so.2") {
-		t.Errorf("only libcrypt is undeclared: %q", got)
+	if len(got) != 2 || !hasCode(got, codeNeededUndeclared) || !strings.Contains(strings.Join(got, "\n"), "libc++.so.1") {
+		t.Errorf("an unannounced libc++ and libcrypt are both undeclared: %q", got)
+	}
+}
+
+// The annotation, or a recipe declaration, covers it; the kernel's pseudo names
+// need neither.
+func TestAuditNeededAnnouncedOrDeclaredImplicitRootIsCovered(t *testing.T) {
+	store := t.TempDir()
+	install := filepath.Join(store, "app.example", "v1-aa")
+	writeELFNeeded(t, filepath.Join(install, "bin", "tool"), "libc++.so.1", "libcrypt.so.2", "linux-vdso.so.1")
+	for name, c := range map[string]struct {
+		declared map[string]bool
+		env      []string
+	}{
+		"announced": {nil, []string{"libcxx.llvm.org"}},
+		"declared":  {map[string]bool{"libcxx.llvm.org": true}, nil},
+	} {
+		got := auditNeededFor(install, store, "app.example", nil, c.env, c.declared, nil)
+		if len(got) != 1 || !strings.Contains(got[0], "libcrypt.so.2") {
+			t.Errorf("%s: only libcrypt is undeclared: %q", name, got)
+		}
 	}
 }
 
@@ -297,8 +321,8 @@ func FuzzElfNeeded(f *testing.F) {
 func TestElfNeededRecoversFromAParserPanic(t *testing.T) {
 	p := filepath.Join(t.TempDir(), "bin", "tool")
 	writeELFNeeded(t, p, "libfoo.so.1")
-	defer func(old func(*elf.File, *os.File, int64) ([]string, error)) { readDynNeeded = old }(readDynNeeded)
-	readDynNeeded = func(*elf.File, *os.File, int64) ([]string, error) { panic("boom") }
+	defer func(old func(*elf.File, io.ReaderAt, int64) ([]string, error)) { readDynNeeded = old }(readDynNeeded)
+	readDynNeeded = func(*elf.File, io.ReaderAt, int64) ([]string, error) { panic("boom") }
 	needed, isELF, err := elfNeeded(p)
 	if err == nil || !isELF || len(needed) != 0 {
 		t.Fatalf("a panicking parse must be an unreadable ELF: %v %v %v", needed, isELF, err)

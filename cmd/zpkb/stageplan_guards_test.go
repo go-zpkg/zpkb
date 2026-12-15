@@ -114,6 +114,9 @@ func TestStagePlanParserHoldsEveryBoundFromBothSides(t *testing.T) {
 		{"build_env with a control character", with(func(e *stageEntry) {
 			e.BuildEnv = []stageDep{{Path: "a\x01"}}
 		}), "build_env[0]"},
+		{"toolchain at its limit", with(func(e *stageEntry) { e.Toolchain = make([]string, maxStageEnv) }), ""},
+		{"toolchain one past its limit", with(func(e *stageEntry) { e.Toolchain = make([]string, maxStageEnv+1) }), "toolchain entries"},
+		{"toolchain with a control character", with(func(e *stageEntry) { e.Toolchain = []string{"a\x01"} }), "toolchain[0]"},
 		{"bootstrap that is not 0 or 1", with(func(e *stageEntry) { e.Bootstrap = "2" }), "bootstrap"},
 		{"sovereign that is not 0 or 1", with(func(e *stageEntry) { e.Sovereign = "yes" }), "sovereign"},
 		{"sovereign 1", with(func(e *stageEntry) { e.Sovereign = "1" }), ""},

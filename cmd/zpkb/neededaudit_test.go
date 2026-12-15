@@ -166,7 +166,9 @@ func TestAuditNeeded(t *testing.T) {
 	writeELFNeeded(t, filepath.Join(install, "bin", "bad"), "libfoo.so.1", "libfoo.so.1", "libz.so.1")
 	putFile(t, filepath.Join(install, "share", "notes.txt"), "plain")
 	env := []moustache.Dep{{Project: "zlib.net", Path: dep}, {Project: "foo.example", Path: cxx}}
-	declared := map[string]bool{"zlib.net": true}
+	// bin/ok NEEDS libc.so.6: the recipe declares glibc, as a toolchain-runtime
+	// soname must be (declared or announced).
+	declared := map[string]bool{"zlib.net": true, "gnu.org/glibc": true}
 
 	got := auditNeeded(install, store, env, declared, nil)
 	if len(got) != 1 {
@@ -187,7 +189,7 @@ func TestAuditNeeded(t *testing.T) {
 	}
 
 	// Declaring the provider clears it.
-	if got := auditNeeded(install, store, env, map[string]bool{"zlib.net": true, "foo.example": true}, nil); len(got) != 0 {
+	if got := auditNeeded(install, store, env, map[string]bool{"zlib.net": true, "foo.example": true, "gnu.org/glibc": true}, nil); len(got) != 0 {
 		t.Errorf("declared: %q", got)
 	}
 }
@@ -230,7 +232,9 @@ func TestAuditNeededRefusesWhatItCannotRead(t *testing.T) {
 	writeELFNeeded(t, filepath.Join(install, "bin", "e1"), "libc.so.6")
 	writeELFNeeded(t, filepath.Join(install, "bin", "e2"), "libc.so.6")
 	neededMaxELFs = 1
-	if got := auditNeeded(install, store, nil, nil, nil); len(got) != 1 || !strings.Contains(got[0], "more than 1 ELF") {
+	// libc is announced here: this case is about the cap, not about coverage.
+	capEnv := []string{"gnu.org/glibc"}
+	if got := auditNeededFor(install, store, "", nil, capEnv, nil, nil); len(got) != 1 || !strings.Contains(got[0], "more than 1 ELF") {
 		t.Errorf("too many ELFs: %q", got)
 	}
 }
@@ -332,7 +336,7 @@ func TestDeclaredRuntimeAndAuditOf(t *testing.T) {
 	clean := filepath.Join(store, "clean", "v1-aa")
 	writeELFNeeded(t, filepath.Join(clean, "bin", "x"), "libc.so.6")
 	errb.Reset()
-	if err := f.auditNeededOf(rec, "clean", build.Result{Version: "1.0.0", Install: clean}); err != nil || errb.Len() != 0 {
+	if err := f.auditNeededOf(rec, "clean", build.Result{Version: "1.0.0", Install: clean, Toolchain: []string{"gnu.org/glibc"}}); err != nil || errb.Len() != 0 {
 		t.Errorf("clean: %v %q", err, errb.String())
 	}
 }

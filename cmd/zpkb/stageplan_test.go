@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -74,7 +75,8 @@ func newStageRig(t *testing.T) *stageRig {
 				URI: "https://example.test/" + project + ".tgz", SHA256: strings.Repeat("ab", 32),
 				Extra: []build.SourceRef{{URI: "https://example.test/extra.tgz", SHA256: strings.Repeat("cd", 32)}},
 			},
-			BuildEnv: []moustache.Dep{{Project: "gnu.org/gcc", Version: "14.2.0", Path: "/opt/gcc"}},
+			BuildEnv:  []moustache.Dep{{Project: "gnu.org/gcc", Version: "14.2.0", Path: "/opt/gcc"}},
+			Toolchain: []string{"gnu.org/glibc", "libcxx.llvm.org"},
 		}, nil
 	}
 	factoryPublish = publishArtifact
@@ -147,6 +149,37 @@ func okLines(s string) []string {
 }
 
 // ⛔⛔ THE SPLIT MUST BE INVISIBLE TO THE REGISTRY. `factory --to` and
+// The toolchain the wrapper linked is recorded in the plan at stage time and
+// handed back to the publish half: without it the runtime annotation would be
+// written from nothing (go-zpkg/zpkb#620).
+func TestStagePlanCarriesTheToolchainToPublishStage(t *testing.T) {
+	r := newStageRig(t)
+	planPath := r.stage(t)
+	raw, err := os.ReadFile(planPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"toolchain"`) || !strings.Contains(string(raw), "libcxx.llvm.org") {
+		t.Fatalf("the plan does not record the toolchain:\n%s", raw)
+	}
+	var seen [][]string
+	factoryPublish = func(o publishOptions) (string, ocispec.Descriptor, error) {
+		seen = append(seen, o.Toolchain)
+		return publishArtifact(o)
+	}
+	if code, out, errb := r.publishStage("--to", stageDist, "--sign", r.key); code != 0 {
+		t.Fatalf("publish-stage: code=%d\n%s\n%s", code, out, errb)
+	}
+	if len(seen) == 0 {
+		t.Fatal("nothing was published")
+	}
+	for _, tc := range seen {
+		if !slices.Equal(tc, []string{"gnu.org/glibc", "libcxx.llvm.org"}) {
+			t.Errorf("publish-stage handed Toolchain %v", tc)
+		}
+	}
+}
+
 // `factory --stage-only` + `publish-stage --to` have to push the same bytes under
 // the same tags with the same attestations, signed by the same key: a split that
 // changed what is published would be a different product, not a hardening.

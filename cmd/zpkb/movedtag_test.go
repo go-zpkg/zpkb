@@ -105,7 +105,7 @@ func TestPublishArtifactStopsBeforeMovingATag(t *testing.T) {
 	}
 	t.Cleanup(func() { ociPush = oldPush })
 
-	body := []byte("this build's bytes")
+	body := gzBytes(tarBytes(map[string][]byte{"share/b": []byte("this build's bytes")}))
 	p := filepath.Join(t.TempDir(), "v1.0.0"+artifact.ExtTarGz)
 	if err := os.WriteFile(p, body, 0o644); err != nil {
 		t.Fatal(err)

@@ -73,6 +73,21 @@ func isImplicitSoname(s string) bool {
 	return artifact.ImplicitSonameProject(s) != "" || pseudoSoname.MatchString(s)
 }
 
+// isCoveredImplicit is true when an implicit soname needs no further
+// declaration. A toolchain-runtime soname (one artifact.ImplicitSonameProject
+// maps to a project) is covered ONLY when its project is declared by the recipe
+// (declared is already the runtime closure) or ANNOUNCED: runtimeDepsOf, the
+// function the publish-side writer also calls, names it for this build's
+// toolchain environment, so the artifact will carry it in its runtime-dependencies
+// annotation (go-zpkg/zpkb#619). The kernel's and musl's pseudo names have no
+// project and stay free.
+func isCoveredImplicit(s string, declared map[string]bool, project string, toolchain []string) bool {
+	if p := artifact.ImplicitSonameProject(s); p != "" {
+		return declared[p] || slices.Contains(runtimeDepsOf([]string{s}, project, toolchain), p)
+	}
+	return pseudoSoname.MatchString(s)
+}
+
 // isSharedObject reports whether path (already resolved) is a regular file
 // whose ELF header says ET_DYN.
 func isSharedObject(path string) bool {
@@ -161,12 +176,19 @@ func elfNeeded(path string) (needed []string, isELF bool, err error) {
 	if err != nil {
 		return nil, false, err
 	}
+	return neededOfELF(f, fi.Size())
+}
+
+// neededOfELF is elfNeeded over any reader: the audit hands it a file of the
+// install tree, the publish-side writer a tar entry. ONE reader of DT_NEEDED, so
+// what is audited and what is announced cannot be read two ways.
+func neededOfELF(r io.ReaderAt, size int64) (needed []string, isELF bool, err error) {
 	var magic [4]byte
-	if _, err := io.ReadFull(f, magic[:]); err != nil || string(magic[:]) != "\x7fELF" {
+	if n, _ := r.ReadAt(magic[:], 0); n < len(magic) || string(magic[:]) != "\x7fELF" {
 		return nil, false, nil // too short to be one, or another format
 	}
-	if fi.Size() > neededMaxELFBytes {
-		return nil, true, fmt.Errorf("%d bytes, past the %d cap", fi.Size(), neededMaxELFBytes)
+	if size > neededMaxELFBytes {
+		return nil, true, fmt.Errorf("%d bytes, past the %d cap", size, neededMaxELFBytes)
 	}
 	// The ELF of a hostile artifact: a parser panic is an unreadable file.
 	defer func() {
@@ -174,11 +196,11 @@ func elfNeeded(path string) (needed []string, isELF bool, err error) {
 			needed, isELF, err = nil, true, fmt.Errorf("malformed ELF (parser panic: %v)", r)
 		}
 	}()
-	ef, err := elf.NewFile(f)
+	ef, err := elf.NewFile(r)
 	if err != nil {
 		return nil, true, err
 	}
-	needed, err = readDynNeeded(ef, f, fi.Size())
+	needed, err = readDynNeeded(ef, r, size)
 	return needed, true, err
 }
 
@@ -193,7 +215,7 @@ const (
 // an object with none (a relocatable, the fixtures); an object that has
 // neither — a shared object with no program and no section headers — is
 // an error, never "no NEEDED".
-func dynNeeded(ef *elf.File, f *os.File, size int64) ([]string, error) {
+func dynNeeded(ef *elf.File, f io.ReaderAt, size int64) ([]string, error) {
 	var dyn *elf.Prog
 	for _, p := range ef.Progs {
 		if p.Type == elf.PT_DYNAMIC {
@@ -337,6 +359,16 @@ func whoProvides(soname, store string, env []moustache.Dep, declared map[string]
 // declared ones only); what a declared project brings in turn is declared too.
 // Every finding is one line starting with its code.
 func auditNeeded(install, store string, env []moustache.Dep, declared map[string]bool, runtimeOf func(string) []string) []string {
+	return auditNeededFor(install, store, "", env, nil, declared, runtimeOf)
+}
+
+// auditNeededFor is auditNeeded for the artifact of project: what the
+// publish-side writer will announce is decided by runtimeDepsOf over the same
+// toolchain (what the wrapper really linked in, build.Result.Toolchain), so a
+// toolchain-runtime soname is covered by a declaration or by that announcement
+// and by nothing else. env stays the declared dependency prefixes, which is
+// where providers are looked up.
+func auditNeededFor(install, store, project string, env []moustache.Dep, toolchain []string, declared map[string]bool, runtimeOf func(string) []string) []string {
 	var out []string
 	self, err := providedSonames(install)
 	if err != nil {
@@ -394,9 +426,16 @@ func auditNeeded(install, store string, env []moustache.Dep, declared map[string
 			break
 		}
 		for _, s := range needed {
+			// A DT_NEEDED may be a path ("/lib64/ld-linux-x86-64.so.2", "./libx.so"):
+			// the loader opens a name containing a slash as given and never
+			// searches for it, but providers (self, have, the implicit table) are
+			// keyed by basename, so the audit judges the basename. A path-form
+			// NEEDED therefore counts as provided by a same-named library even
+			// though a loader would not look for it there; that leniency is
+			// deliberate, since the artifact would have to be run to tell.
 			s = filepath.Base(s)
 			key := rel + "\x00" + s
-			if self[s] || have[s] || isImplicitSoname(s) || seen[key] {
+			if self[s] || have[s] || isCoveredImplicit(s, declared, project, toolchain) || seen[key] {
 				continue
 			}
 			seen[key] = true
@@ -462,7 +501,9 @@ func (f *factory) auditNeededOf(rec *pantry.Recipe, proj string, res build.Resul
 		}
 		return out
 	}
-	findings := auditNeeded(res.Install, config.ZpkgDir(), res.BuildEnv, declaredRuntime(rec, f.tgt, res.Version), runtimeOf)
+	// What publish will announce is runtimeDepsOf over this build's Toolchain, the
+	// very function the audit calls per soname: the two agree by construction.
+	findings := auditNeededFor(res.Install, config.ZpkgDir(), proj, res.BuildEnv, res.Toolchain, declaredRuntime(rec, f.tgt, res.Version), runtimeOf)
 	if len(findings) == 0 {
 		return nil
 	}

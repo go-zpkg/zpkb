@@ -66,19 +66,24 @@ type stageDep struct {
 }
 
 type stageEntry struct {
-	Project   string      `json:"project"`
-	Version   string      `json:"version"`
-	Tag       string      `json:"tag"`
-	OS        string      `json:"os"`
-	Arch      string      `json:"arch"`
-	File      string      `json:"file"`
-	SHA256    string      `json:"sha256"`
-	Size      int64       `json:"size"`
-	Glibc     string      `json:"glibc"`
-	Spec      string      `json:"spec"`
-	Source    stageSource `json:"source"`
-	BuildEnv  []stageDep  `json:"build_env"`
-	Bootstrap string      `json:"bootstrap"`
+	Project  string      `json:"project"`
+	Version  string      `json:"version"`
+	Tag      string      `json:"tag"`
+	OS       string      `json:"os"`
+	Arch     string      `json:"arch"`
+	File     string      `json:"file"`
+	SHA256   string      `json:"sha256"`
+	Size     int64       `json:"size"`
+	Glibc    string      `json:"glibc"`
+	Spec     string      `json:"spec"`
+	Source   stageSource `json:"source"`
+	BuildEnv []stageDep  `json:"build_env"`
+	// Toolchain is the runtime projects the wrapper really linked in
+	// (build.Result.Toolchain), from which publish-stage writes the artifact's
+	// runtime-deps annotation. A plan written before the field existed has none,
+	// and its artifacts announce nothing.
+	Toolchain []string `json:"toolchain,omitempty"`
+	Bootstrap string   `json:"bootstrap"`
 	// Sovereign is what the build measured about its own machine (see
 	// sovereignClaim). Like Bootstrap it is the untrusted side's statement.
 	Sovereign string `json:"sovereign,omitempty"`
@@ -397,6 +402,14 @@ func (e stageEntry) validate(plan *stagePlan) error {
 			}
 		}
 	}
+	if len(e.Toolchain) > maxStageEnv {
+		return fmt.Errorf("%s: %d toolchain entries, limit %d", label, len(e.Toolchain), maxStageEnv)
+	}
+	for i, p := range e.Toolchain {
+		if err := cleanStageString(fmt.Sprintf("%s toolchain[%d]", label, i), p, maxStageString); err != nil {
+			return err
+		}
+	}
 	if m := e.Mirror; m != nil {
 		for _, f := range [...]struct{ n, v string }{{"from", m.From}, {"digest", m.Digest}, {"origin_dist", m.OriginDist}} {
 			if err := cleanStageString(label+" mirror "+f.n, f.v, maxStageString); err != nil {
@@ -620,6 +633,7 @@ func (p *stagePlan) entryFor(dir string, o publishOptions) (stageEntry, error) {
 		File: rel, SHA256: sum, Size: size, Glibc: o.Glibc,
 		Source:    stageSourceOf(o.Source),
 		BuildEnv:  []stageDep{},
+		Toolchain: o.Toolchain,
 		Bootstrap: o.Origin.Bootstrap,
 		Sovereign: o.Origin.Sovereign,
 	}
@@ -816,7 +830,7 @@ func runPublishStage(args []string, stdout, stderr io.Writer) int {
 			Dist: *to, Project: e.Project, Version: e.Version,
 			OS: e.OS, Arch: e.Arch, Path: filepath.Join(dir, filepath.FromSlash(e.File)), Tarball: b,
 			Glibc: e.Glibc, Key: kp, Time: when,
-			Source: e.Source.ref(), BuildEnv: env,
+			Source: e.Source.ref(), BuildEnv: env, Toolchain: e.Toolchain,
 			Advisories: *advisories,
 			Origin:     origin,
 			Concrete:   c,
