@@ -151,6 +151,20 @@ type projectEnv struct {
 	maxVersions int
 }
 
+// recipeOf is the recipe of project p as a consumer reads it (the overlay merged
+// over upstream), or nil when it cannot be read: the audit then credits nothing
+// for p instead of guessing.
+func (env projectEnv) recipeOf(p string) *pantry.Recipe {
+	// The loaders return a nil recipe with every error (pantry.Parse never
+	// returns a partial one), so the error needs no second guard here.
+	if env.overlayDir != "" {
+		r, _ := recipefile.LoadMerged(env.logical, env.overlayDir, env.pantryDir, p)
+		return r
+	}
+	r, _ := recipefile.LoadOverridden(env.logical, env.pantryDir, p)
+	return r
+}
+
 // processProject is one iteration of the factory's loop: mirror, or load the
 // recipe, pick the versions and build each. It is the loop body unchanged, only
 // moved onto the fork it runs on.
@@ -201,6 +215,9 @@ func (f *factory) processProject(proj string, env projectEnv) {
 		return
 	}
 	f.runner.RecipeDir = recDir
+	// The same reading the closure walk makes: a consumer resolves the overlay
+	// merged over upstream.
+	f.recipeOf = env.recipeOf
 	for _, v := range vers {
 		f.buildOne(rec, proj, v)
 	}

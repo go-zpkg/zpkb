@@ -184,6 +184,8 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 		"BUILD and stage each artifact under --artifacts, and push nothing. Not a dry run: the compile, the staging, the packing and the package's own test all happen — only the one irreversible step is skipped. This is what lets a recipe be built TWICE and the two artifacts compared (`zpkb reproduce`) without publishing a second copy of something already published")
 	stageOnly := fs.Bool("stage-only", envBool("STAGE_ONLY"),
 		"BUILD, stage each artifact under --artifacts and write everything a publish needs to "+stagePlanName+" beside them, then push nothing and sign nothing. `zpkb publish-stage` reads that plan and does the pushing, so the step that RUNS recipe code never holds the signing key or the registry credentials. Refused with --sign and with $SIGNING_KEY set. With --mirror-from it needs --require-origin: the seed's signature and signed origin claim are verified here and the plan records the verdict `mirrored-verified`, which publish-stage accepts only with that record")
+	requireDeclaredNeeded := fs.Bool("require-declared-needed", envBool("REQUIRE_DECLARED_NEEDED"),
+		"refuse (BUILD-NEEDED-UNDECLARED) an artifact whose ELF files NEED a soname that is neither its own, the C library's, nor provided by a runtime dependency the recipe declares — a consumer's install reads the recipe's dependencies, so it could not bring that library. Without it the findings are only REPORTED. See docs/needed-audit.md")
 	rebuild := fs.Bool("rebuild", envBool("REBUILD"), "publish a build of an ALREADY-PUBLISHED version as the next `_N` rebuild instead of replacing its tag — Homebrew's `rebuild`, Debian's `+bN`. For a recipe fix that changes the binary without changing the upstream version: fftw gained SIMD codelets and went out as the same 3.3.11, so nothing could tell the two apart. NOT folded into --force, which every manual darwin dispatch already sets: a counter minted on every forced run would bump N each time a lane was retried. ⛔ upstream pkgx/libpkgx cannot parse `_N` at all, so a project carrying one is unreadable to an upstream client")
 	requireOrigin := fs.Bool("require-origin", false, "with --mirror-from, PROMOTE instead of mirror: refuse any artifact whose source provenance does not prove the host toolchain was unused, and carry that verdict forward instead of restating it as ours. This is how a sovereign seed reaches the production registry — generations 0 and 1 publish only to a throwaway registry, and `bk origin` is the only thing that can tell one of their artifacts from a host-built one")
 	sourceTrustFlag := fs.String("source-trust", envOr("SOURCE_TRUSTED_KEYS", ""),
@@ -564,8 +566,9 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 
 	f := &factory{
 		runner: runner, tgt: tgt, host: target.Host(),
-		seeded: *seedLedger != "",
-		osn:    osn, arch: arch, platform: *platform,
+		seeded:                *seedLedger != "",
+		requireDeclaredNeeded: *requireDeclaredNeeded,
+		osn:                   osn, arch: arch, platform: *platform,
 		dist: *to, artifacts: *artifacts, glibc: *glibc,
 		force: *force, key: kp, when: factoryTime(),
 		mirror:           strings.TrimRight(*mirrorFrom, "/"),
@@ -696,8 +699,14 @@ func runFactory(args []string, stdout, stderr io.Writer) int {
 
 // factory carries one run's configuration and tallies.
 type factory struct {
-	runner    *build.Runner
-	seeded    bool // --seed-ledger: this pass builds from a seed
+	runner *build.Runner
+	seeded bool // --seed-ledger: this pass builds from a seed
+	// requireDeclaredNeeded makes an undeclared DT_NEEDED a refusal, not a report.
+	requireDeclaredNeeded bool
+	// recipeOf reads another project's recipe as this run resolves it (set per
+	// project by processProject), so the NEEDED audit can follow a declared
+	// dependency's own runtime dependencies. nil: none are followed.
+	recipeOf  func(proj string) *pantry.Recipe
 	tgt       target.Target
 	host      target.Target
 	osn       string
@@ -1077,6 +1086,13 @@ func (f *factory) buildOne(rec *pantry.Recipe, proj, ver string) {
 	// (its loader or library path) is refused before it is staged or pushed.
 	if err := f.refuseSeedRefs(res.Install); err != nil {
 		f.fail(proj, res.Version, "seed-reference", err)
+		return
+	}
+	// ⛔ Every NEEDED soname must come from the artifact, the libc or a declared
+	// runtime dependency (go-zpkg/zpkb#164). Reported, or refused with
+	// --require-declared-needed.
+	if err := f.auditNeededOf(rec, proj, res); err != nil {
+		f.fail(proj, res.Version, "needed-audit", err)
 		return
 	}
 	if f.rebuild {
