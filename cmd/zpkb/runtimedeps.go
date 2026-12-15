@@ -118,13 +118,12 @@ func runtimeDepsFromTarball(project string, tarball []byte, ext string, buildEnv
 		if _, merr := io.ReadFull(tr, magic[:]); merr != nil || string(magic[:]) != "\x7fELF" {
 			continue
 		}
-		if hdr.Size > neededMaxELFBytes {
-			return nil, fmt.Errorf("%s: %d bytes, past the %d cap", hdr.Name, hdr.Size, neededMaxELFBytes)
-		}
 		if elfs++; elfs > neededMaxELFs {
 			return nil, fmt.Errorf("more than %d ELF files in the artifact", neededMaxELFs)
 		}
-		rest, rerr := io.ReadAll(tr)
+		// At most the cap is read; one byte past it makes neededOfELF refuse the
+		// file as past the cap, which is the audit's own check.
+		rest, rerr := io.ReadAll(io.LimitReader(tr, neededMaxELFBytes))
 		if rerr != nil {
 			return nil, fmt.Errorf("%s: %w", hdr.Name, rerr)
 		}

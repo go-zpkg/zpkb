@@ -282,6 +282,37 @@ func TestLibstdcxxFallbackIsAnnouncedAndCovered(t *testing.T) {
 	}
 }
 
+// A member that is not an ELF is never read past its magic: under a tiny size
+// cap a large text file is skipped, not refused (pins the magic check that
+// keeps the bound for ELFs only).
+func TestRuntimeDepsFromTarballSkipsANonELFPastTheCap(t *testing.T) {
+	old := neededMaxELFBytes
+	defer func() { neededMaxELFBytes = old }()
+	neededMaxELFBytes = 16
+	tb := gzBytes(tarBytes(map[string][]byte{
+		"share/big":   bytes.Repeat([]byte{'a'}, 5000),
+		"share/tiny":  []byte("ab"), // shorter than the magic
+		"share/empty": nil,
+	}))
+	if got, err := runtimeDepsFromTarball("acme.org/tool", tb, artifact.ExtTarGz, fullToolchain); err != nil || len(got) != 0 {
+		t.Errorf("non-ELF members: %v, %v", got, err)
+	}
+}
+
+// A body cut short is an error even when the bytes that arrived still parse as
+// an ELF: trailing bytes after the dynamic section are lost and nothing else
+// in the file would say so.
+func TestRuntimeDepsFromTarballRefusesATruncatedELFBody(t *testing.T) {
+	body := append(elfNeeding(t, "libc.so.6"), bytes.Repeat([]byte{0}, 6000)...)
+	full := tarBytes(map[string][]byte{"bin/x": body})
+	if got, err := runtimeDepsFromTarball("acme.org/tool", gzBytes(full), artifact.ExtTarGz, fullToolchain); err != nil || !slices.Equal(got, []string{"gnu.org/glibc"}) {
+		t.Fatalf("the whole archive: %v, %v", got, err)
+	}
+	if _, err := runtimeDepsFromTarball("acme.org/tool", gzBytes(full[:len(full)-3000]), artifact.ExtTarGz, fullToolchain); err == nil {
+		t.Error("an ELF body cut inside its trailing bytes was read as complete")
+	}
+}
+
 // A soname the toolchain does not own is not a declaration.
 func TestRuntimeDepsFromTarballSkipsWhatIsNotAToolchainRuntime(t *testing.T) {
 	tb := gzBytes(tarBytes(map[string][]byte{"lib/libfoo.so": elfNeeding(t, "libc.so.6")}))
