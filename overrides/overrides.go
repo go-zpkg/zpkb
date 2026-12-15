@@ -211,7 +211,7 @@ func refuseLinks(root string, rels []string) error {
 				break
 			}
 			if fi.Mode()&fs.ModeSymlink != 0 {
-				return fmt.Errorf("OVERRIDES-SYMLINK: %s is a symbolic link; overrides never write through one (nothing was written)", cur)
+				return fmt.Errorf("OVERRIDES-SYMLINK: %s is a symbolic link; overrides never write through one (no override was applied)", cur)
 			}
 		}
 	}
