@@ -73,6 +73,19 @@ func isImplicitSoname(s string) bool {
 	return artifact.ImplicitSonameProject(s) != "" || pseudoSoname.MatchString(s)
 }
 
+// isCoveredImplicit is true when an implicit soname needs no further
+// declaration. A toolchain-runtime soname (one artifact.ImplicitSonameProject
+// maps to a project) is covered ONLY when its project is declared by the recipe
+// (declared is already the runtime closure) or announced, i.e. the artifact
+// will carry it in its runtime-dependencies annotation (go-zpkg/zpkb#619). The
+// kernel's and musl's pseudo names have no project and stay free.
+func isCoveredImplicit(s string, declared, announced map[string]bool) bool {
+	if p := artifact.ImplicitSonameProject(s); p != "" {
+		return declared[p] || announced[p]
+	}
+	return pseudoSoname.MatchString(s)
+}
+
 // isSharedObject reports whether path (already resolved) is a regular file
 // whose ELF header says ET_DYN.
 func isSharedObject(path string) bool {
@@ -337,6 +350,13 @@ func whoProvides(soname, store string, env []moustache.Dep, declared map[string]
 // declared ones only); what a declared project brings in turn is declared too.
 // Every finding is one line starting with its code.
 func auditNeeded(install, store string, env []moustache.Dep, declared map[string]bool, runtimeOf func(string) []string) []string {
+	return auditNeededAnnounced(install, store, env, declared, nil, runtimeOf)
+}
+
+// auditNeededAnnounced is auditNeeded with the set of projects the artifact's
+// runtime-dependencies annotation names (nil: no annotation, so a
+// toolchain-runtime soname is covered only by a declaration).
+func auditNeededAnnounced(install, store string, env []moustache.Dep, declared, announced map[string]bool, runtimeOf func(string) []string) []string {
 	var out []string
 	self, err := providedSonames(install)
 	if err != nil {
@@ -394,9 +414,16 @@ func auditNeeded(install, store string, env []moustache.Dep, declared map[string
 			break
 		}
 		for _, s := range needed {
+			// A DT_NEEDED may be a path ("/lib64/ld-linux-x86-64.so.2", "./libx.so"):
+			// the loader opens a name containing a slash as given and never
+			// searches for it, but providers (self, have, the implicit table) are
+			// keyed by basename, so the audit judges the basename. A path-form
+			// NEEDED therefore counts as provided by a same-named library even
+			// though a loader would not look for it there; that leniency is
+			// deliberate, since the artifact would have to be run to tell.
 			s = filepath.Base(s)
 			key := rel + "\x00" + s
-			if self[s] || have[s] || isImplicitSoname(s) || seen[key] {
+			if self[s] || have[s] || isCoveredImplicit(s, declared, announced) || seen[key] {
 				continue
 			}
 			seen[key] = true
@@ -462,7 +489,16 @@ func (f *factory) auditNeededOf(rec *pantry.Recipe, proj string, res build.Resul
 		}
 		return out
 	}
-	findings := auditNeeded(res.Install, config.ZpkgDir(), res.BuildEnv, declaredRuntime(rec, f.tgt, res.Version), runtimeOf)
+	// publish annotates every toolchain-runtime project the ELFs need
+	// (runtimeDepsFromTarball), so those are the announced ones; the artifact's
+	// own project is never announced to itself.
+	announced := map[string]bool{}
+	for _, p := range ToolchainRuntimeProjects() {
+		if p != proj {
+			announced[p] = true
+		}
+	}
+	findings := auditNeededAnnounced(res.Install, config.ZpkgDir(), res.BuildEnv, declaredRuntime(rec, f.tgt, res.Version), announced, runtimeOf)
 	if len(findings) == 0 {
 		return nil
 	}

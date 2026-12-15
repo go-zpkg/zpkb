@@ -166,14 +166,33 @@ func TestImplicitSonamesFollowTheArtifactModule(t *testing.T) {
 	}
 }
 
-// An implicit root (libcxx) needs no declaration: a consumer completes it.
-func TestAuditNeededImplicitRootNeedsNoDeclaration(t *testing.T) {
+// A toolchain-runtime soname (libcxx) is covered ONLY by an announcement or a
+// declaration: with neither, the audit answers BUILD-NEEDED-UNDECLARED
+// (go-zpkg/zpkb#619; it used to pass on the strength of the consumer's guess).
+func TestAuditNeededUnannouncedImplicitRootIsUndeclared(t *testing.T) {
 	store := t.TempDir()
 	install := filepath.Join(store, "app.example", "v1-aa")
 	writeELFNeeded(t, filepath.Join(install, "bin", "tool"), "libc++.so.1", "libcrypt.so.2")
 	got := auditNeeded(install, store, nil, nil, nil)
-	if len(got) != 1 || !strings.Contains(got[0], "libcrypt.so.2") {
-		t.Errorf("only libcrypt is undeclared: %q", got)
+	if len(got) != 2 || !hasCode(got, codeNeededUndeclared) || !strings.Contains(strings.Join(got, "\n"), "libc++.so.1") {
+		t.Errorf("an unannounced libc++ and libcrypt are both undeclared: %q", got)
+	}
+}
+
+// The annotation, or a recipe declaration, covers it; the kernel's pseudo names
+// need neither.
+func TestAuditNeededAnnouncedOrDeclaredImplicitRootIsCovered(t *testing.T) {
+	store := t.TempDir()
+	install := filepath.Join(store, "app.example", "v1-aa")
+	writeELFNeeded(t, filepath.Join(install, "bin", "tool"), "libc++.so.1", "libcrypt.so.2", "linux-vdso.so.1")
+	for name, c := range map[string]struct{ declared, announced map[string]bool }{
+		"announced": {nil, map[string]bool{"libcxx.llvm.org": true}},
+		"declared":  {map[string]bool{"libcxx.llvm.org": true}, nil},
+	} {
+		got := auditNeededAnnounced(install, store, nil, c.declared, c.announced, nil)
+		if len(got) != 1 || !strings.Contains(got[0], "libcrypt.so.2") {
+			t.Errorf("%s: only libcrypt is undeclared: %q", name, got)
+		}
 	}
 }
 
