@@ -362,6 +362,21 @@ func auditNeeded(install, store string, env []moustache.Dep, declared map[string
 	return auditNeededFor(install, store, "", env, nil, declared, runtimeOf)
 }
 
+// neededAuditReaches reports whether the NEEDED audit judges the file at rel
+// (slash-separated, relative to the install tree) with the given mode: the
+// files a loader can reach. That is any file with an execute bit, wherever it
+// is (bin/, libexec/, pkg/tool/...), and any file under a lib dir (inLibDir,
+// the same rule providedSonames applies on the provides side, PR #379).
+// Everything else, such as the ELF fixtures of src/debug/elf/testdata/ that a
+// language's source tree ships, is data nobody loads.
+//
+// The hole this leaves: a 0644 plugin that a program dlopens from outside a
+// lib dir is not audited. A recipe installing one must make it executable or
+// put it under lib/.
+func neededAuditReaches(rel string, mode fs.FileMode) bool {
+	return mode.Perm()&0o111 != 0 || inLibDir(rel)
+}
+
 // auditNeededFor is auditNeeded for the artifact of project: what the
 // publish-side writer will announce is decided by runtimeDepsOf over the same
 // toolchain (what the wrapper really linked in, build.Result.Toolchain), so a
@@ -403,7 +418,16 @@ func auditNeededFor(install, store, project string, env []moustache.Dep, toolcha
 			tooMany = true
 			return filepath.SkipAll
 		}
-		elfs = append(elfs, p)
+		info, err := d.Info()
+		if err != nil {
+			// Unknown mode: keep the file, so elfNeeded reports the failure.
+			elfs = append(elfs, p)
+			return nil
+		}
+		rel, _ := filepath.Rel(install, p)
+		if neededAuditReaches(filepath.ToSlash(rel), info.Mode()) {
+			elfs = append(elfs, p)
+		}
 		return nil
 	})
 	if tooMany {

@@ -237,7 +237,9 @@ Fix: regenerate the lock, or correct the tag.
 
 ## BUILD-NEEDED-UNDECLARED
 
-After a build, `zpkb factory` reads every ELF under the install prefix and
+After a build, `zpkb factory` reads every ELF a loader can reach under the
+install prefix, that is an ELF with an execute bit set (wherever it is) or any
+ELF under a `lib` or `lib64` directory (`neededAuditReaches`), and
 reports a `DT_NEEDED` soname that none of these provides: the artifact itself,
 the C library and its implicit roots (`artifact.ImplicitSonameProject`, plus the
 vdso and musl names), or a project in the recipe's declared runtime dependencies
@@ -245,6 +247,12 @@ vdso and musl names), or a project in the recipe's declared runtime dependencies
 symlink that resolves inside the same prefix, that is an ELF shared object under
 a `lib` or `lib64` directory. A dangling symlink, a symlink leaving the prefix, a
 file that is not an ELF and a file under `share/doc` provide nothing.
+
+A non-executable ELF outside the lib dirs is data (for example the fixtures of
+`src/debug/elf/testdata/` in a language's source tree, which refused go.dev
+1.27.5) and is not audited. The hole this leaves: a mode-0644 plugin that a
+program dlopens from outside `lib/` is not audited either; make it executable or
+install it under `lib/`.
 
 It is a report by default and fails the project at stage `needed-audit` with
 `--require-declared-needed`; a seed run is always fatal. The message names the
