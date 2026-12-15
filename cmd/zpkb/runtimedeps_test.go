@@ -297,6 +297,27 @@ func TestRuntimeDepsFromTarballSkipsANonELFPastTheCap(t *testing.T) {
 	if got, err := runtimeDepsFromTarball("acme.org/tool", tb, artifact.ExtTarGz, fullToolchain); err != nil || len(got) != 0 {
 		t.Errorf("non-ELF members: %v, %v", got, err)
 	}
+	// Only an ELF counts toward the ELF bound: with room for one ELF, three
+	// text files and one ELF read fine; a non-ELF counted would refuse it.
+	oldN := neededMaxELFs
+	defer func() { neededMaxELFs = oldN }()
+	neededMaxELFs = 1
+	neededMaxELFBytes = old
+	tb = gzBytes(tarBytes(map[string][]byte{
+		"a.txt": []byte("one"), "b.txt": []byte("two"), "c.txt": []byte("three"),
+		"bin/x": elfNeeding(t, "libc.so.6"),
+	}))
+	if got, err := runtimeDepsFromTarball("acme.org/tool", tb, artifact.ExtTarGz, fullToolchain); err != nil || !slices.Equal(got, []string{"gnu.org/glibc"}) {
+		t.Errorf("one ELF among text files: %v, %v", got, err)
+	}
+}
+
+// A codec the artifact package does not know is an error, never an empty read.
+func TestRuntimeDepsFromTarballRefusesAnUnknownCodec(t *testing.T) {
+	got, err := runtimeDepsFromTarball("acme.org/tool", gzBytes(tarBytes(map[string][]byte{"bin/x": elfNeeding(t, "libc.so.6")})), ".tar.bogus", fullToolchain)
+	if err == nil || got != nil {
+		t.Errorf("unknown codec: %v, %v", got, err)
+	}
 }
 
 // A body cut short is an error even when the bytes that arrived still parse as
@@ -308,8 +329,13 @@ func TestRuntimeDepsFromTarballRefusesATruncatedELFBody(t *testing.T) {
 	if got, err := runtimeDepsFromTarball("acme.org/tool", gzBytes(full), artifact.ExtTarGz, fullToolchain); err != nil || !slices.Equal(got, []string{"gnu.org/glibc"}) {
 		t.Fatalf("the whole archive: %v, %v", got, err)
 	}
-	if _, err := runtimeDepsFromTarball("acme.org/tool", gzBytes(full[:len(full)-3000]), artifact.ExtTarGz, fullToolchain); err == nil {
-		t.Error("an ELF body cut inside its trailing bytes was read as complete")
+	_, err := runtimeDepsFromTarball("acme.org/tool", gzBytes(full[:len(full)-3000]), artifact.ExtTarGz, fullToolchain)
+	if err == nil {
+		t.Fatal("an ELF body cut inside its trailing bytes was read as complete")
+	}
+	// The error names the member whose body was lost.
+	if !strings.Contains(err.Error(), "bin/x") {
+		t.Errorf("the error does not name the file: %v", err)
 	}
 }
 

@@ -114,8 +114,11 @@ func runtimeDepsFromTarball(project string, tarball []byte, ext string, buildEnv
 	hdr, err = tr.Next()
 	for ; err == nil; hdr, err = tr.Next() {
 		var magic [4]byte
-		// Non-regular entries and short ones have no ELF magic to find.
-		if _, merr := io.ReadFull(tr, magic[:]); merr != nil || string(magic[:]) != "\x7fELF" {
+		// Non-regular entries and short ones have no ELF magic to find: the array
+		// starts zeroed and a short read leaves it unequal to the magic, so the
+		// count read is not needed (a corrupt body surfaces at the next Next).
+		_, _ = io.ReadFull(tr, magic[:])
+		if string(magic[:]) != "\x7fELF" {
 			continue
 		}
 		if elfs++; elfs > neededMaxELFs {
