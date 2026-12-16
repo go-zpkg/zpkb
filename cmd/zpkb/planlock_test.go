@@ -208,10 +208,15 @@ func TestRunPlanExitCodes(t *testing.T) {
 	if code, _, errs := run(); code != 2 || !strings.Contains(errs, "--lock is required") {
 		t.Errorf("no --lock: %d %q", code, errs)
 	}
-	if code, _, _ := run("--nope"); code != 2 {
-		t.Errorf("a bad flag: %d", code)
+	// The lock is given BEFORE the bad flag, so a parse error that was ignored
+	// would carry on and plan it (exit 1), not stop (exit 2).
+	if code, _, errs := run("--lock", lock, "--recipe-dir", p, "--nope"); code != 2 || !strings.Contains(errs, "flag provided but not defined: -nope") {
+		t.Errorf("a bad flag: %d %q", code, errs)
 	}
-	if code, _, errs := run("--lock", filepath.Join(t.TempDir(), "absent")); code != 2 || errs == "" {
+	// Ignoring a read error would still exit 2, on the platform of a lock that
+	// was never read: the message names which refusal it was.
+	absent := filepath.Join(t.TempDir(), "absent")
+	if code, _, errs := run("--lock", absent); code != 2 || !strings.Contains(errs, absent) || strings.Contains(errs, "os/arch") {
 		t.Errorf("an unreadable lock: %d %q", code, errs)
 	}
 	if code, _, errs := run("--lock", lock, "--recipe-dir", p, "--platform", "linux"); code != 2 || !strings.Contains(errs, "is not os/arch") {
