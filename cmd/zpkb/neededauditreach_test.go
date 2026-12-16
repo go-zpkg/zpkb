@@ -134,6 +134,11 @@ func TestLinkTargetInside(t *testing.T) {
 // A bogus extension makes the link pass find nothing; it is the measuring pass
 // that reports the error.
 func TestLibLinkTargetsToleratesAnUnreadableArchive(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("an unreadable archive must not panic the link pass: %v", r)
+		}
+	}()
 	got := libLinkTargets(tarModeBytes([]modeEntry{{name: "lib/x", typ: tar.TypeSymlink, link: "y"}}), ".bogus")
 	if got == nil || len(got) != 0 {
 		t.Errorf("got %v, want an empty map", got)
