@@ -34,7 +34,7 @@ func TestReachableFiles(t *testing.T) {
 		{"hard link", []reachEntry{f("opt/r.so", 0o644), h("lib/l.so", "opt/r.so")}, []string{"opt/r.so"}},
 		{"link outside lib", []reachEntry{f("opt/r.so", 0o644), s("share/l.so", "../opt/r.so")}, nil},
 		{"absolute", []reachEntry{f("opt/r.so", 0o644), s("lib/l.so", "/opt/r.so")}, nil},
-		{"escapes the root",[]reachEntry{s("lib/l.so", "../../r.so")}, nil},
+		{"escapes the root", []reachEntry{s("lib/l.so", "../../r.so")}, nil},
 		{"link to the root", []reachEntry{s("lib/l.so", "..")}, nil},
 		{"dangling", []reachEntry{s("lib/l.so", "absent")}, nil},
 		{"loop", []reachEntry{s("lib/a.so", "b.so"), s("lib/b.so", "a.so")}, nil},
