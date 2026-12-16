@@ -377,6 +377,31 @@ func neededAuditReaches(rel string, mode fs.FileMode) bool {
 	return mode.Perm()&0o111 != 0 || inLibDir(rel)
 }
 
+// neededEntryInfo is a seam so a test can make the mode of an entry unreadable.
+var neededEntryInfo = func(d fs.DirEntry) (fs.FileInfo, error) { return d.Info() }
+
+// linkTargetInside resolves the symlink link and returns the target as a path
+// under install, or "" when it dangles, leaves the prefix or is not a regular
+// file.
+func linkTargetInside(install, link string) string {
+	real, err := filepath.EvalSymlinks(install)
+	if err != nil {
+		return ""
+	}
+	r, err := filepath.EvalSymlinks(link)
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(real, r)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	if fi, err := os.Stat(r); err != nil || !fi.Mode().IsRegular() {
+		return ""
+	}
+	return filepath.Join(install, rel)
+}
+
 // auditNeededFor is auditNeeded for the artifact of project: what the
 // publish-side writer will announce is decided by runtimeDepsOf over the same
 // toolchain (what the wrapper really linked in, build.Result.Toolchain), so a
@@ -405,11 +430,24 @@ func auditNeededFor(install, store, project string, env []moustache.Dep, toolcha
 		}
 	}
 	var elfs []string
+	linked := map[string]bool{}
 	n := 0
 	tooMany := false
 	_ = filepath.WalkDir(install, func(p string, d fs.DirEntry, _ error) error {
 		// providedSonames read this tree a moment ago, so an entry that now
 		// fails is reported by elfNeeded below, where the path is known.
+		if d != nil && d.Type()&fs.ModeSymlink != 0 {
+			// A link under a lib dir is how a loader reaches its target, even a
+			// non-executable one outside the lib dirs (lib/libfoo.so.1 ->
+			// ../opt/x/real/libfoo.so.1): judge the target as well.
+			if rel, _ := filepath.Rel(install, p); inLibDir(filepath.ToSlash(rel)) {
+				if t := linkTargetInside(install, p); t != "" && !linked[t] {
+					linked[t] = true
+					elfs = append(elfs, t)
+				}
+			}
+			return nil
+		}
 		if d == nil || !d.Type().IsRegular() {
 			return nil
 		}
@@ -420,7 +458,7 @@ func auditNeededFor(install, store, project string, env []moustache.Dep, toolcha
 		}
 		rel, _ := filepath.Rel(install, p)
 		// A mode that cannot be read keeps the file, so elfNeeded reports it.
-		if info, err := d.Info(); err != nil || neededAuditReaches(filepath.ToSlash(rel), info.Mode()) {
+		if info, err := neededEntryInfo(d); err != nil || neededAuditReaches(filepath.ToSlash(rel), info.Mode()) {
 			elfs = append(elfs, p)
 		}
 		return nil

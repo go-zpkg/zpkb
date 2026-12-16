@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"path/filepath"
 	"slices"
 
@@ -36,7 +37,8 @@ func toolchainEnvironment(toolchain []string) map[string]bool {
 
 // runtimeDepsOf is THE function that decides which toolchain-runtime projects an
 // artifact announces; the publish-side writer and the build-time audit both call
-// it, so they agree by construction (go-zpkg/zpkb#619, #620 review).
+// it, over the same set of files (neededAuditReaches), so they agree by
+// construction (go-zpkg/zpkb#619, #620 review).
 //
 // needed are DT_NEEDED strings as read by neededOfELF (PT_DYNAMIC first). Each
 // is reduced to its basename, as the audit does (a path-form NEEDED such as
@@ -64,10 +66,42 @@ func runtimeDepsOf(needed []string, project string, toolchain []string) []string
 // formatRuntimeDeps is a seam so a test can make the writer refuse.
 var formatRuntimeDeps = artifact.FormatRuntimeDeps
 
-// runtimeDepsFromTarball measures the DT_NEEDED of every ELF in the tarball,
-// wherever it sits (a binary in bin/ links libc as surely as a library in lib/
-// does), and names what runtimeDepsOf keeps. An ELF it cannot read is an error,
-// never "no NEEDED": the audit refuses the same file (BUILD-NEEDED-UNREADABLE).
+// libLinkTargets returns the cleaned tarball paths that a symlink or hard link
+// under a lib dir points at (one hop, inside the archive): the files a loader
+// reaches through lib/, which the audit also follows (auditNeededFor).
+func libLinkTargets(tarball []byte, ext string) (map[string]bool, error) {
+	r, closeFn, err := artifact.Decompressor(ext, bytes.NewReader(tarball))
+	if err != nil {
+		return nil, err
+	}
+	defer closeFn()
+	out := map[string]bool{}
+	tr := tar.NewReader(r)
+	hdr, err := tr.Next()
+	for ; err == nil; hdr, err = tr.Next() {
+		name := path.Clean(hdr.Name)
+		if (hdr.Typeflag != tar.TypeSymlink && hdr.Typeflag != tar.TypeLink) || !inLibDir(name) || path.IsAbs(hdr.Linkname) {
+			continue
+		}
+		if hdr.Typeflag == tar.TypeSymlink {
+			out[path.Join(path.Dir(name), hdr.Linkname)] = true
+		} else {
+			out[path.Clean(hdr.Linkname)] = true
+		}
+	}
+	// A corrupt archive ends this pass early on purpose: the measuring pass in
+	// runtimeDepsFromTarball reads the same bytes and reports the error, naming
+	// the file it was in.
+	return out, nil
+}
+
+// runtimeDepsFromTarball measures the DT_NEEDED of every ELF the audit judges
+// (neededAuditReaches: an execute bit anywhere, or under a lib dir, or the
+// target of a lib/ link; a binary in bin/ links libc as surely as a library in
+// lib/ does) and names what runtimeDepsOf keeps. A 0644 file outside lib/, such
+// as a language's testdata fixture, is skipped here exactly as in the audit.
+// An ELF it cannot read is an error, never "no NEEDED": the audit refuses the
+// same file (BUILD-NEEDED-UNREADABLE).
 //
 // Memory is bounded: a tar entry is read only when its first four bytes are the
 // ELF magic, at most neededMaxELFBytes of it, and at most neededMaxELFs of them.
@@ -77,6 +111,10 @@ func runtimeDepsFromTarball(project string, tarball []byte, ext string, toolchai
 		return nil, err
 	}
 	defer closeFn()
+	linked, err := libLinkTargets(tarball, ext)
+	if err != nil {
+		return nil, err
+	}
 	var all []string
 	seen := map[string]bool{}
 	elfs := 0
@@ -87,6 +125,9 @@ func runtimeDepsFromTarball(project string, tarball []byte, ext string, toolchai
 	var hdr *tar.Header
 	hdr, err = tr.Next()
 	for ; err == nil; hdr, err = tr.Next() {
+		if !neededAuditReaches(path.Clean(hdr.Name), hdr.FileInfo().Mode()) && !linked[path.Clean(hdr.Name)] {
+			continue // data nobody loads: the audit does not judge it either
+		}
 		var magic [4]byte
 		// Non-regular entries and short ones have no ELF magic to find: the array
 		// starts zeroed and a short read leaves it unequal to the magic, so the
