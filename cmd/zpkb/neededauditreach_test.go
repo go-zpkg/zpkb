@@ -100,6 +100,49 @@ func TestAuditNeededFollowsLibLinksToTheirTarget(t *testing.T) {
 	}
 }
 
+// linkTargetInside answers "" for each kind of link it must not follow, and the
+// in-prefix path for a regular target.
+func TestLinkTargetInside(t *testing.T) {
+	install := filepath.Join(t.TempDir(), "app.example", "v1-aa")
+	writeELFNeeded(t, filepath.Join(install, "opt", "real.so"), "libnowhere.so.9")
+	if err := os.MkdirAll(filepath.Join(install, "lib"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"ok.so":    "../opt/real.so",
+		"gone.so":  "absent",
+		"dir.so":   "../opt",
+		"outer.so": "../..",
+	} {
+		if err := os.Symlink(target, filepath.Join(install, "lib", name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want := map[string]string{
+		"ok.so":    filepath.Join(install, "opt", "real.so"),
+		"gone.so":  "",
+		"dir.so":   "",
+		"outer.so": "",
+	}
+	for name, w := range want {
+		if got := linkTargetInside(install, filepath.Join(install, "lib", name)); got != w {
+			t.Errorf("%s: got %q, want %q", name, got, w)
+		}
+	}
+}
+
+// A bogus extension makes the link pass find nothing; it is the measuring pass
+// that reports the error.
+func TestLibLinkTargetsToleratesAnUnreadableArchive(t *testing.T) {
+	got := libLinkTargets(tarModeBytes([]modeEntry{{name: "lib/x", typ: tar.TypeSymlink, link: "y"}}), ".bogus")
+	if got == nil || len(got) != 0 {
+		t.Errorf("got %v, want an empty map", got)
+	}
+	if _, err := runtimeDepsFromTarball("acme.org/tool", nil, ".bogus", fullToolchain); err == nil {
+		t.Error("runtimeDepsFromTarball must report the decompressor error")
+	}
+}
+
 // The publish-side announcement applies the audit's predicate from the tar
 // header: a 0644 testdata ELF adds no runtime dep and, malformed, cannot fail
 // publish; the same file executable, under lib/, or behind a lib/ link counts.

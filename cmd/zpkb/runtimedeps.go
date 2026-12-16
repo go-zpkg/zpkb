@@ -69,10 +69,10 @@ var formatRuntimeDeps = artifact.FormatRuntimeDeps
 // libLinkTargets returns the cleaned tarball paths that a symlink or hard link
 // under a lib dir points at (one hop, inside the archive): the files a loader
 // reaches through lib/, which the audit also follows (auditNeededFor).
-func libLinkTargets(tarball []byte, ext string) (map[string]bool, error) {
+func libLinkTargets(tarball []byte, ext string) map[string]bool {
 	r, closeFn, err := artifact.Decompressor(ext, bytes.NewReader(tarball))
 	if err != nil {
-		return nil, err
+		return map[string]bool{} // runtimeDepsFromTarball reports it
 	}
 	defer closeFn()
 	out := map[string]bool{}
@@ -92,7 +92,7 @@ func libLinkTargets(tarball []byte, ext string) (map[string]bool, error) {
 	// A corrupt archive ends this pass early on purpose: the measuring pass in
 	// runtimeDepsFromTarball reads the same bytes and reports the error, naming
 	// the file it was in.
-	return out, nil
+	return out
 }
 
 // runtimeDepsFromTarball measures the DT_NEEDED of every ELF the audit judges
@@ -111,10 +111,7 @@ func runtimeDepsFromTarball(project string, tarball []byte, ext string, toolchai
 		return nil, err
 	}
 	defer closeFn()
-	linked, err := libLinkTargets(tarball, ext)
-	if err != nil {
-		return nil, err
-	}
+	linked := libLinkTargets(tarball, ext)
 	var all []string
 	seen := map[string]bool{}
 	elfs := 0

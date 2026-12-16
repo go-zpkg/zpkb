@@ -384,19 +384,15 @@ var neededEntryInfo = func(d fs.DirEntry) (fs.FileInfo, error) { return d.Info()
 // under install, or "" when it dangles, leaves the prefix or is not a regular
 // file.
 func linkTargetInside(install, link string) string {
-	real, err := filepath.EvalSymlinks(install)
-	if err != nil {
+	// Stat follows the link: it fails for a dangling one and says what the
+	// target is, so the two EvalSymlinks below cannot fail on a path it read.
+	if fi, err := os.Stat(link); err != nil || !fi.Mode().IsRegular() {
 		return ""
 	}
-	r, err := filepath.EvalSymlinks(link)
-	if err != nil {
-		return ""
-	}
+	real, _ := filepath.EvalSymlinks(install)
+	r, _ := filepath.EvalSymlinks(link)
 	rel, err := filepath.Rel(real, r)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return ""
-	}
-	if fi, err := os.Stat(r); err != nil || !fi.Mode().IsRegular() {
 		return ""
 	}
 	return filepath.Join(install, rel)
