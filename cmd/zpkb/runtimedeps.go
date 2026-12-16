@@ -66,32 +66,39 @@ func runtimeDepsOf(needed []string, project string, toolchain []string) []string
 // formatRuntimeDeps is a seam so a test can make the writer refuse.
 var formatRuntimeDeps = artifact.FormatRuntimeDeps
 
-// libLinkTargets returns the cleaned tarball paths that a symlink or hard link
-// under a lib dir points at (one hop, inside the archive): the files a loader
-// reaches through lib/, which the audit also follows (auditNeededFor).
-func libLinkTargets(tarball []byte, ext string) map[string]bool {
+// tarReachable lists the archive's entries (headers only) and returns the names
+// of the files a loader reaches, decided by reachableFiles, the function the
+// build-time audit shares (auditNeededFor).
+func tarReachable(tarball []byte, ext string) map[string]bool {
+	out := map[string]bool{}
 	r, closeFn, err := artifact.Decompressor(ext, bytes.NewReader(tarball))
 	if err != nil {
-		return map[string]bool{} // runtimeDepsFromTarball reports it
+		return out // runtimeDepsFromTarball reports it
 	}
 	defer closeFn()
-	out := map[string]bool{}
+	var entries []reachEntry
 	tr := tar.NewReader(r)
 	hdr, err := tr.Next()
 	for ; err == nil; hdr, err = tr.Next() {
-		name := path.Clean(hdr.Name)
-		if (hdr.Typeflag != tar.TypeSymlink && hdr.Typeflag != tar.TypeLink) || !inLibDir(name) || path.IsAbs(hdr.Linkname) {
+		e := reachEntry{name: hdr.Name, link: hdr.Linkname, mode: hdr.FileInfo().Mode()}
+		switch hdr.Typeflag {
+		case tar.TypeReg:
+			e.kind = reachFile
+		case tar.TypeSymlink:
+			e.kind = reachSymlink
+		case tar.TypeLink:
+			e.kind = reachHardlink
+		default:
 			continue
 		}
-		if hdr.Typeflag == tar.TypeSymlink {
-			out[path.Join(path.Dir(name), hdr.Linkname)] = true
-		} else {
-			out[path.Clean(hdr.Linkname)] = true
-		}
+		entries = append(entries, e)
 	}
 	// A corrupt archive ends this pass early on purpose: the measuring pass in
 	// runtimeDepsFromTarball reads the same bytes and reports the error, naming
 	// the file it was in.
+	for _, n := range reachableFiles(entries) {
+		out[n] = true
+	}
 	return out
 }
 
@@ -111,7 +118,7 @@ func runtimeDepsFromTarball(project string, tarball []byte, ext string, toolchai
 		return nil, err
 	}
 	defer closeFn()
-	linked := libLinkTargets(tarball, ext)
+	reach := tarReachable(tarball, ext)
 	var all []string
 	seen := map[string]bool{}
 	elfs := 0
@@ -122,7 +129,7 @@ func runtimeDepsFromTarball(project string, tarball []byte, ext string, toolchai
 	var hdr *tar.Header
 	hdr, err = tr.Next()
 	for ; err == nil; hdr, err = tr.Next() {
-		if !neededAuditReaches(path.Clean(hdr.Name), hdr.FileInfo().Mode()) && !linked[path.Clean(hdr.Name)] {
+		if !reach[path.Clean(hdr.Name)] {
 			continue // data nobody loads: the audit does not judge it either
 		}
 		var magic [4]byte

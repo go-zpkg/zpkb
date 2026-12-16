@@ -240,7 +240,7 @@ Fix: regenerate the lock, or correct the tag.
 After a build, `zpkb factory` reads every ELF a loader can reach under the
 install prefix, that is an ELF with an execute bit set (wherever it is) or any
 ELF under a `lib` or `lib64` directory (`neededAuditReaches`) or the in-prefix
-regular target of a symlink under one, and
+regular target of a symlink or hard link under one, and
 reports a `DT_NEEDED` soname that none of these provides: the artifact itself,
 the C library and its implicit roots (`artifact.ImplicitSonameProject`, plus the
 vdso and musl names), or a project in the recipe's declared runtime dependencies
@@ -256,6 +256,16 @@ program dlopens from outside `lib/` is not audited either; make it executable or
 install it under `lib/`. The publish-side runtime-dependency announcement
 (`runtimeDepsFromTarball`) applies the same predicate from the tar header, so a
 data fixture neither adds a dependency nor can fail publish.
+
+Both sides build one entry list (name, mode, type, link as written: from
+Lstat/Readlink on the install tree, from the tar headers at publish) and give it
+to one function, `reachableFiles`, which follows a link under a lib dir through
+any number of relative hops (at most 40; a loop or a longer chain reaches
+nothing) and counts each resolved file once, so a soname link and its target are
+one file against the cap. Named gaps, identical on both sides: an absolute link
+target is not followed (publish does not know the install prefix, and an
+artifact linking into its build prefix is not relocatable); a path through a
+symlinked directory is not followed; a mode-0644 plugin outside `lib/`.
 
 It is a report by default and fails the project at stage `needed-audit` with
 `--require-declared-needed`; a seed run is always fatal. The message names the
