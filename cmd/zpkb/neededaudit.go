@@ -362,6 +362,25 @@ func auditNeeded(install, store string, env []moustache.Dep, declared map[string
 	return auditNeededFor(install, store, "", env, nil, declared, runtimeOf)
 }
 
+// neededAuditReaches reports whether the NEEDED audit judges the file at rel
+// (slash-separated, relative to the install tree) with the given mode: the
+// files a loader can reach. That is any file with an execute bit, wherever it
+// is (bin/, libexec/, pkg/tool/...), and any file under a lib dir (inLibDir,
+// the same rule providedSonames applies on the provides side, PR #379).
+// Everything else, such as the ELF fixtures of src/debug/elf/testdata/ that a
+// language's source tree ships, is data nobody loads.
+//
+// The hole this leaves: a 0644 plugin that a program dlopens from outside a
+// lib dir is not audited. A recipe installing one must make it executable or
+// put it under lib/. The files behind a link under a lib dir are added by
+// reachableFiles.
+func neededAuditReaches(rel string, mode fs.FileMode) bool {
+	return mode.Perm()&0o111 != 0 || inLibDir(rel)
+}
+
+// neededEntryInfo is a seam so a test can make the mode of an entry unreadable.
+var neededEntryInfo = func(d fs.DirEntry) (fs.FileInfo, error) { return d.Info() }
+
 // auditNeededFor is auditNeeded for the artifact of project: what the
 // publish-side writer will announce is decided by runtimeDepsOf over the same
 // toolchain (what the wrapper really linked in, build.Result.Toolchain), so a
@@ -389,13 +408,25 @@ func auditNeededFor(install, store, project string, env []moustache.Dep, toolcha
 			have[s] = true
 		}
 	}
-	var elfs []string
+	// The tree is listed as it is and reachableFiles decides which files a loader
+	// reaches, the one function the publish side shares (reachable.go).
+	var entries []reachEntry
 	n := 0
 	tooMany := false
 	_ = filepath.WalkDir(install, func(p string, d fs.DirEntry, _ error) error {
 		// providedSonames read this tree a moment ago, so an entry that now
 		// fails is reported by elfNeeded below, where the path is known.
-		if d == nil || !d.Type().IsRegular() {
+		if d == nil {
+			return nil
+		}
+		rel, _ := filepath.Rel(install, p)
+		name := filepath.ToSlash(rel)
+		if d.Type()&fs.ModeSymlink != 0 {
+			l, _ := os.Readlink(p)
+			entries = append(entries, reachEntry{name: name, kind: reachSymlink, link: filepath.ToSlash(l)})
+			return nil
+		}
+		if !d.Type().IsRegular() {
 			return nil
 		}
 		n++
@@ -403,11 +434,21 @@ func auditNeededFor(install, store, project string, env []moustache.Dep, toolcha
 			tooMany = true
 			return filepath.SkipAll
 		}
-		elfs = append(elfs, p)
+		// A mode that cannot be read keeps the file, so elfNeeded reports it.
+		info, err := neededEntryInfo(d)
+		e := reachEntry{name: name, kind: reachFile, keep: err != nil}
+		if err == nil {
+			e.mode = info.Mode()
+		}
+		entries = append(entries, e)
 		return nil
 	})
 	if tooMany {
 		out = append(out, fmt.Sprintf("%s: more than %d files in the artifact; the audit refuses to read part of it", codeNeededUnreadable, neededMaxFiles))
+	}
+	var elfs []string
+	for _, name := range reachableFiles(entries) {
+		elfs = append(elfs, filepath.Join(install, filepath.FromSlash(name)))
 	}
 	seen := map[string]bool{}
 	inspected := 0

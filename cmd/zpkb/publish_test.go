@@ -650,8 +650,32 @@ func tarBytes(files map[string][]byte) []byte {
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 	for name, data := range files {
-		_ = tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Size: int64(len(data)), Mode: 0o644})
+		_ = tw.WriteHeader(&tar.Header{Name: name, Typeflag: tar.TypeReg, Size: int64(len(data)), Mode: 0o755})
 		_, _ = tw.Write(data)
+	}
+	_ = tw.Close()
+	return buf.Bytes()
+}
+
+// modeEntry is one member of tarModeBytes.
+type modeEntry struct {
+	name, link string
+	typ        byte
+	mode       int64
+	data       []byte
+}
+
+// tarModeBytes writes entries with explicit modes and link types, in order.
+func tarModeBytes(es []modeEntry) []byte {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	for _, e := range es {
+		typ := e.typ
+		if typ == 0 {
+			typ = tar.TypeReg
+		}
+		_ = tw.WriteHeader(&tar.Header{Name: e.name, Linkname: e.link, Typeflag: typ, Size: int64(len(e.data)), Mode: e.mode})
+		_, _ = tw.Write(e.data)
 	}
 	_ = tw.Close()
 	return buf.Bytes()
