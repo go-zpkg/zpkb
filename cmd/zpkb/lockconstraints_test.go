@@ -108,8 +108,24 @@ func TestLockPickRefusesWhenTheRootConstraintResolvesNothing(t *testing.T) {
 		"app.org": appRecipe(`lib.org: "=1.3.1"`, ""),
 		"lib.org": libRecipe,
 	}, "app.org", "lib.org@9")
-	if code != 1 || !strings.Contains(errs, "unresolved: lib.org") {
+	if code != 1 || !strings.Contains(errs, "unresolved: lib.org (versions: no candidate version matched)") {
 		t.Errorf("code=%d err=%q", code, errs)
+	}
+}
+
+// lockPick, driven directly: the two refusals, each by its own words.
+func TestLockPick(t *testing.T) {
+	spec := []any{"1.3.1", "1.4"}
+	if v, _, err := lockPick(spec, "", []string{"=1.3.1"}); err != nil || v != "1.3.1" {
+		t.Errorf("v=%q err=%v", v, err)
+	}
+	if v, _, err := lockPick(spec, "", []string{"=1.3.1", "=1.4"}); err == nil || v != "" ||
+		!strings.Contains(err.Error(), "no version satisfies every demand: =1.3.1 and =1.4 (2 candidate(s))") {
+		t.Errorf("v=%q err=%v", v, err)
+	}
+	if v, _, err := lockPick(spec, "9", []string{"=1.3.1"}); err == nil || v != "" ||
+		!strings.Contains(err.Error(), "no candidate version matched") {
+		t.Errorf("v=%q err=%v", v, err)
 	}
 }
 
