@@ -4,7 +4,6 @@ import (
 	"io/fs"
 	"path"
 	"slices"
-	"strings"
 )
 
 // The files a loader can reach are decided HERE, once, for the two sides that
@@ -81,24 +80,23 @@ func reachableFiles(entries []reachEntry) []string {
 // returns its name, or "".
 func resolveLink(idx map[string]reachEntry, name string, e reachEntry) string {
 	for hop := 0; hop < maxLinkHops; hop++ {
-		if e.link == "" || path.IsAbs(e.link) {
-			return ""
-		}
 		t := path.Clean(e.link)
 		if e.kind == reachSymlink {
 			t = path.Join(path.Dir(name), e.link)
 		}
-		if t == "." || t == ".." || strings.HasPrefix(t, "../") {
-			return ""
-		}
-		n, ok := idx[t]
-		if !ok {
-			return ""
-		}
-		if n.kind == reachFile {
+		// An absolute target is no entry in idx (a hard link) or is read from the
+		// link's own directory (a symlink), where every file is already reached:
+		// it is never followed to the real path. Nor is a target that is empty,
+		// "." or leaves the root, or a missing one: the zero kind ends the walk.
+		n := idx[t]
+		switch n.kind {
+		case reachFile:
 			return t
+		case reachSymlink, reachHardlink:
+			name, e = t, n
+		default:
+			return ""
 		}
-		name, e = t, n
 	}
 	return ""
 }

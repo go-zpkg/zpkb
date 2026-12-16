@@ -34,7 +34,7 @@ func TestReachableFiles(t *testing.T) {
 		{"hard link", []reachEntry{f("opt/r.so", 0o644), h("lib/l.so", "opt/r.so")}, []string{"opt/r.so"}},
 		{"link outside lib", []reachEntry{f("opt/r.so", 0o644), s("share/l.so", "../opt/r.so")}, nil},
 		{"absolute", []reachEntry{f("opt/r.so", 0o644), s("lib/l.so", "/opt/r.so")}, nil},
-		{"escapes the root", []reachEntry{s("lib/l.so", "../../r.so")}, nil},
+		{"escapes the root",[]reachEntry{s("lib/l.so", "../../r.so")}, nil},
 		{"link to the root", []reachEntry{s("lib/l.so", "..")}, nil},
 		{"dangling", []reachEntry{s("lib/l.so", "absent")}, nil},
 		{"loop", []reachEntry{s("lib/a.so", "b.so"), s("lib/b.so", "a.so")}, nil},
@@ -100,6 +100,35 @@ func TestAuditAndPublishReachTheSameFiles(t *testing.T) {
 			t.Errorf("%s: audit reports %v, publish announces %v (%v); want %v on both", c.name, audited, deps, err, c.want)
 		}
 	}
+}
+
+// Only regular files are listed and counted: a directory with an execute bit is
+// not a file to read and does not count against the cap on files.
+func TestAuditIgnoresDirectoriesAndDevices(t *testing.T) {
+	old := neededMaxFiles
+	defer func() { neededMaxFiles = old }()
+	neededMaxFiles = 1
+	store := t.TempDir()
+	install := filepath.Join(store, "app.example", "v1-aa")
+	if err := os.MkdirAll(filepath.Join(install, "bin", "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	writeELFNeeded(t, filepath.Join(install, "lib", "libx.so.1"), "libc.so.6")
+	got := auditNeeded(install, store, nil, nil, nil)
+	if hasCode(got, codeNeededUnreadable) {
+		t.Errorf("directories must neither count nor be read: %q", got)
+	}
+}
+
+// A tree that cannot be listed at all hands the walk a nil entry.
+func TestAuditOfAMissingTreeDoesNotPanic(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("a missing install tree must not panic the audit: %v", r)
+		}
+	}()
+	store := t.TempDir()
+	_ = auditNeeded(filepath.Join(store, "app.example", "absent"), store, nil, nil, nil)
 }
 
 // A versioned library and its soname link name one file: it is read once, so
