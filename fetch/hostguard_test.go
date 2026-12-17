@@ -13,7 +13,10 @@ import (
 	"github.com/go-zpkg/zpkb/httpretry"
 )
 
-const gnuTarball = "https://ftp.gnu.org/gnu/grep/grep-3.12.tar.gz"
+const (
+	gnuTarball     = "https://ftp.gnu.org/gnu/grep/grep-3.12.tar.gz"
+	placeholderPin = "1111111111111111111111111111111111111111111111111111111111111111"
+)
 
 // guardEnv isolates one test: closed circuits, a captured log, the mirror
 // pointed at base ("" leaves the default), everything restored afterwards.
@@ -29,9 +32,14 @@ func guardEnv(t *testing.T, mirror string) *strings.Builder {
 		return ""
 	}
 	httpretry.Hosts.Reset()
+	// gnuTarball is pinned by default (a mirror may serve only a pinned source);
+	// a test about the unpinned case removes the pin.
+	DeclarePin(gnuTarball, placeholderPin)
 	t.Cleanup(func() {
 		httpGet, osGetenv, logw = oldGet, oldEnv, oldLog
 		httpretry.Hosts.Reset()
+		DeclarePin(gnuTarball, "")
+		takeViaMirror(gnuTarball)
 	})
 	return &buf
 }
@@ -180,6 +188,7 @@ func TestFetchFileMirrorWrongBytesAreRefused(t *testing.T) {
 	oldPin := Pin
 	t.Cleanup(func() { Pin = oldPin })
 	const goodDigest = "0000000000000000000000000000000000000000000000000000000000000000"
+	DeclarePin(gnuTarball, goodDigest)
 	var pinnedURL string
 	Pin = func(url, sha string) error {
 		pinnedURL = url
@@ -190,11 +199,12 @@ func TestFetchFileMirrorWrongBytesAreRefused(t *testing.T) {
 	}
 	dest := t.TempDir()
 	digest, err := FetchFile(gnuTarball, dest)
-	if !errors.Is(err, ErrSourcePinMismatch) {
-		t.Fatalf("err=%v, want ErrSourcePinMismatch", err)
+	// The recipe's pin refuses first, before the registry Pin is even asked.
+	if !errors.Is(err, ErrMirrorDigestMismatch) {
+		t.Fatalf("err=%v, want ErrMirrorDigestMismatch", err)
 	}
-	if pinnedURL != gnuTarball {
-		t.Errorf("Pin asked about %q, want the original %q", pinnedURL, gnuTarball)
+	if pinnedURL != "" {
+		t.Errorf("Pin asked about %q, the mirror's bytes must be refused before", pinnedURL)
 	}
 	if digest != "" && digest == goodDigest {
 		t.Errorf("digest %s must be that of the mirror's bytes", digest)

@@ -43,21 +43,45 @@ func httpGetGuarded(url string, offset int64) (*http.Response, error) {
 	}
 	host := req.URL.Host
 	if first := httpretry.Hosts.Open(host); first != nil {
-		if m, ok := httpretry.GNUMirrorRequest(req, osGetenv); ok {
-			return fromMirror(m, first)
+		if mresp, ok, merr := fromChain(url, req, first); ok {
+			return mresp, merr
 		}
 		return nil, skipped(host, first)
 	}
 	resp, err := httpGetRange(url, offset)
 	if err != nil && httpretry.Transient(err, 0) {
-		if m, ok := httpretry.GNUMirrorRequest(req, osGetenv); ok {
-			if mresp, merr := fromMirror(m, err); merr == nil {
-				httpretry.Hosts.Trip(host, err)
-				return mresp, nil
-			}
+		if mresp, ok, merr := fromChain(url, req, err); ok && merr == nil {
+			httpretry.Hosts.Trip(host, err)
+			return mresp, nil
 		}
 	}
 	return resp, err
+}
+
+// fromChain asks each GNU mirror in order for the same path, and only when url
+// is pinned to a sha256: the digest, checked by fetchToTemp, is what makes a
+// host we did not choose safe. ok is false when there is no chain to ask (not a
+// GNU URL, the chain is off, or no pin), so the caller keeps its own failure.
+// Every mirror has its own breaker entry; the first answer wins.
+func fromChain(url string, req *http.Request, cause error) (resp *http.Response, ok bool, err error) {
+	reqs := httpretry.GNUMirrorRequests(req, osGetenv)
+	if len(reqs) == 0 {
+		return nil, false, nil
+	}
+	if _, pinned := pinFor(url); !pinned {
+		fmt.Fprintf(logw, "fetch: %s unreachable (%v); no sha256 is pinned for %s, so it is not read from a GNU mirror\n", httpretry.GNUHost, cause, url)
+		return nil, false, nil
+	}
+	var last error
+	for _, m := range reqs {
+		mresp, merr := fromMirror(m, cause)
+		if merr == nil {
+			markViaMirror(url, m.URL.Host)
+			return mresp, true, nil
+		}
+		last = merr
+	}
+	return nil, true, last
 }
 
 // hostOf is the host of a download URL, "" when it does not parse.
