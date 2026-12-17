@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	gogit "github.com/go-git/go-git/v5"
 	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/target"
@@ -248,5 +249,55 @@ func TestRunPlanCleanExitsZero(t *testing.T) {
 	}
 	if !strings.Contains(o.String(), "plan cleanly") {
 		t.Errorf("it did not say so: %q", o.String())
+	}
+}
+
+// depSpec renders a bare number and `=X` as `project@X`; a constraint taken from
+// that rendering is "@1", which nothing satisfies, and a toolchain member or a
+// build dependency written this way was refused although the lock held a version
+// it accepts (the lock of go-zpkg/packages#601: `ninja-build.org: 1`).
+func TestPlanLockAcceptsABareNumberAndAnExactBuildConstraint(t *testing.T) {
+	recipes := map[string]string{
+		"app.org":  appRecipe("", "lib.org: 1\n    tool.org: \"=1.3.1\""),
+		"lib.org":  libRecipe,
+		"tool.org": libRecipe,
+	}
+	pins := []lockedPin{planPin("app.org", "2.0"), planPin("lib.org", "1.4"), planPin("tool.org", "1.3.1")}
+	want(t, planOf(t, recipes, pins...), 0)
+	// And they still refuse what they must: the exact one pinned elsewhere.
+	pins[2] = planPin("tool.org", "1.4")
+	got := planOf(t, recipes, pins...)
+	want(t, got, 1, `no version of tool.org satisfies "=1.3.1": the lock pins 1.4`)
+}
+
+// A pin that cannot be planned for its own reason is listed WITH the dependency
+// that is out of range, not instead of it.
+func TestPlanLockListsAPlanErrorBesideAnUnsatisfiedDependency(t *testing.T) {
+	got := planOf(t, map[string]string{
+		"app.org": appRecipe("", `lib.org: "=1.3.1"`),
+		"lib.org": libRecipe,
+	}, lockedPin{Project: "app.org", Version: "2.0", Tag: "bogus"}, planPin("lib.org", "1.4"))
+	want(t, got, 2, "LOCK-TAG-MISMATCH", `no version of lib.org satisfies "=1.3.1"`)
+}
+
+// A plan over recipes other than the ones the lock was made from answers about
+// other recipes; it is refused before it can say "clean".
+func TestRunPlanRefusesACheckoutThatIsNotTheLocksCommit(t *testing.T) {
+	lock, p := planLockFile(t, map[string]string{"lib.org": libRecipe}, "lib.org")
+	run := func(args ...string) (int, string) {
+		var o, e bytes.Buffer
+		return runPlan(args, &o, &e), e.String()
+	}
+	moved := t.TempDir()
+	if _, err := gogit.PlainInit(moved, false); err != nil {
+		t.Fatal(err)
+	}
+	code, errs := run("--lock", lock, "--recipe-dir", moved)
+	if code != 2 || !strings.Contains(errs, "the pantry checkout is at (no HEAD)") || !strings.Contains(errs, "not a git checkout") {
+		t.Errorf("a moved pantry: %d %q", code, errs)
+	}
+	code, errs = run("--lock", lock, "--recipe-dir", p, "--overlay", moved)
+	if code != 2 || !strings.Contains(errs, "the overlay checkout is at (no HEAD), the lock was made from (none)") {
+		t.Errorf("a moved overlay: %d %q", code, errs)
 	}
 }

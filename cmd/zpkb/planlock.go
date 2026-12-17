@@ -4,6 +4,8 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -74,12 +76,12 @@ func planLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Target,
 		misses = nil
 		_, perr := runner.Plan(r, p.Project, "="+p.Version, tgt)
 		// The base toolchain is injected into every build's environment and is
-		// not part of Plan's closure; the same question is put to it here. (Its
-		// specs are bare or carry a range operator, never "@": were that false,
-		// the toolchain tests would show a false refusal at once.)
-		for _, spec := range build.EvalToolDepsAt(p.Project, r.Dependencies, build.BuildDeps(r), tgt, p.Version) {
-			proj := build.SpecProject(spec)
-			_, _ = resolve(proj, spec[len(proj):])
+		// not part of Plan's closure; the same question is put to it here, from
+		// the (project, constraint) pairs and never from a rendered spec, which
+		// writes a bare number as `project@1`.
+		tool := build.EvalToolConstraintsAt(p.Project, r.Dependencies, build.BuildDeps(r), tgt, p.Version)
+		for _, proj := range slices.Sorted(maps.Keys(tool)) {
+			_, _ = resolve(proj, tool[proj])
 		}
 		seen := map[string]bool{}
 		for _, m := range misses {
@@ -88,7 +90,12 @@ func planLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Target,
 				fail("resolve deps: " + m)
 			}
 		}
-		if perr != nil && len(misses) == 0 {
+		// Plan's own error is printed beside the misses, never instead of them:
+		// a pin without a tag and a dependency out of range are two failures,
+		// and fixing the one must not be what reveals the other. The resolver
+		// above never returns an error, so nothing Plan says is a repeat of a
+		// miss.
+		if perr != nil {
 			fail(perr.Error())
 		}
 	}
@@ -125,6 +132,17 @@ func runPlan(args []string, stdout, stderr io.Writer) int {
 	if !ok {
 		fmt.Fprintf(stderr, "plan: platform %q is not os/arch (the lock names none; pass --platform)\n", plat)
 		return 2
+	}
+	// The recipes the plan reads must be the ones the lock was made from; a
+	// moved checkout answers about other recipes and would say "clean".
+	for _, r := range []struct{ name, want, got string }{
+		{"pantry", d.Pantry, gitRevOf(*pantryDir)},
+		{"overlay", d.Overlay, gitRevOf(*overlayDir)},
+	} {
+		if r.want != r.got {
+			fmt.Fprintf(stderr, "plan: the %s checkout is at %s, the lock was made from %s: check out that commit and plan again\n", r.name, r.got, r.want)
+			return 2
+		}
 	}
 	if err := checkOverridesDir(*overridesDir); err != nil {
 		fmt.Fprintln(stderr, "plan:", err)

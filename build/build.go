@@ -643,7 +643,26 @@ func EvalToolDeps(project string, runtime, buildDeps map[string]any, tgt target.
 // excludes 69 of cmake's 71 versions for a reason whose own wording hedges
 // ("doesn't SEEM to install a bunch of the libs").
 func EvalToolDepsAt(project string, runtime, buildDeps map[string]any, tgt target.Target, pkgVersion string) []string {
-	out := DepSpecsAt(buildDeps, tgt, pkgVersion)
+	cons := EvalToolConstraintsAt(project, runtime, buildDeps, tgt, pkgVersion)
+	out := make([]string, 0, len(cons))
+	for p, c := range cons {
+		out = append(out, depSpec(p, c))
+	}
+	return sortedSpecs(out)
+}
+
+// EvalToolConstraintsAt is EvalToolDepsAt as the pairs it is made of: project to
+// constraint, the build dependencies reduced at pkgVersion and every member of
+// the base toolchain the recipe does not name.
+//
+// A caller that asks "which versions does this accept?" needs the constraint,
+// and must not take it from a rendered spec: depSpec writes `=X` and a bare
+// number as `project@X`, so slicing the project off yields "@1", which nothing
+// satisfies. The toolchain's own members are written here as a bare project or
+// with a range operator, never `@` or `=` (a test holds that), so slicing the
+// project off THEM is exact.
+func EvalToolConstraintsAt(project string, runtime, buildDeps map[string]any, tgt target.Target, pkgVersion string) map[string]string {
+	out := ReduceDepsAt(buildDeps, tgt, pkgVersion)
 	// A recipe that names a toolchain project REPLACES the toolchain's pin, and
 	// it does so from either list. Splitting the closures must not turn that
 	// override into a coexistence: two perls in one build is the XS mismatch the
@@ -654,19 +673,20 @@ func EvalToolDepsAt(project string, runtime, buildDeps map[string]any, tgt targe
 	// — and the recipe's copy being first on PATH would not stop the toolchain's
 	// modules finding the other one.
 	named := map[string]bool{project: true}
-	for _, s := range DepSpecsAt(runtime, tgt, pkgVersion) {
-		named[SpecProject(s)] = true
+	for p := range ReduceDepsAt(runtime, tgt, pkgVersion) {
+		named[p] = true
 	}
-	for _, s := range out {
-		named[SpecProject(s)] = true
+	for p := range out {
+		named[p] = true
 	}
 	for _, s := range BaseToolchain() {
-		if named[SpecProject(s)] {
+		p := SpecProject(s)
+		if named[p] {
 			continue
 		}
-		out = append(out, s)
+		out[p] = s[len(p):]
 	}
-	return sortedSpecs(out)
+	return out
 }
 
 // sortedSpecs orders a spec list so the generated script is deterministic.
