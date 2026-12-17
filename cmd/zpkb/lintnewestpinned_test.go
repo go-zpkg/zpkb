@@ -104,6 +104,19 @@ func TestCheckNewestPinnedRefusesWhatItCannotResolve(t *testing.T) {
 	}
 }
 
+// A `versions:` constraint the grammar cannot read is not "holds" (judged
+// against pins it was never meant for) and not "skipped" (a clean sweep over
+// an entry nobody read): the check names the entry and fails.
+func TestCheckNewestPinnedRefusesAConstraintItCannotRead(t *testing.T) {
+	_, err := newestPinGaps(
+		[]any{"1.0.0"},
+		map[string]any{"sha256": dig, "versions": 3},
+		nil)
+	if err == nil || !strings.Contains(err.Error(), "distributable: ") {
+		t.Fatalf("err = %v, want one naming the entry", err)
+	}
+}
+
 func TestBuildPinnedDigestIsExported(t *testing.T) {
 	if got, err := build.PinnedDigest(dig, "x"); err != nil || got != dig {
 		t.Fatalf("got %q, %v", got, err)

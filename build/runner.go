@@ -1217,13 +1217,35 @@ func versionAllowed(constraint, version string) bool {
 	return v.Raw == "" || v.Satisfies(constraint)
 }
 
-// VersionConstraintAllows is versionAllowed for callers outside the package
-// (`zpkb lint --check-newest-pinned`): a `sources:` entry whose `versions` does
-// not hold for the newest version is not judged against that version's pins.
-// An absent or non-string constraint holds.
-func VersionConstraintAllows(constraint any, version string) bool {
-	s, _ := constraint.(string) // "" holds for every version
-	return versionAllowed(s, version)
+// VersionConstraintHolds is the question versionAllowed answers, for callers
+// outside the package (`zpkb lint --check-newest-pinned`): a `sources:` entry
+// whose `versions` does not hold for the newest version is not judged against
+// that version's pins.
+//
+// It FAILS CLOSED. An absent constraint (nil or "") holds for every version;
+// anything else must be a constraint the grammar reads, and the version must
+// parse. A constraint that is not a string, not in the grammar, or a version
+// that cannot be compared is an ERROR, never "holds" and never "does not hold":
+// both answers would be a guess, and a caller that skips an entry on a guess
+// reports a clean sweep over what it did not read.
+func VersionConstraintHolds(constraint any, version string) (bool, error) {
+	if constraint == nil {
+		return true, nil
+	}
+	if s, ok := constraint.(string); ok && s == "" {
+		return true, nil
+	}
+	c, err := checkSourceVersions(constraint)
+	if err != nil {
+		return false, err
+	}
+	v := artifact.ParseVer(version)
+	// ParseVer reads any string (a non-numeric segment parses as 0), so "can be
+	// compared" is a property of the text: it must start with a digit.
+	if v.Raw == "" || v.Raw[0] < '0' || v.Raw[0] > '9' {
+		return false, fmt.Errorf("version %q cannot be compared with the constraint %q", version, c)
+	}
+	return v.Satisfies(c), nil
 }
 
 // disableSourceVersionFilter exists for the ablation test only: it turns the

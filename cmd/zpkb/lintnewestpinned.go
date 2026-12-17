@@ -80,7 +80,13 @@ func newestPinGaps(spec, dist, sources any) ([]string, error) {
 	}
 	var out []string
 	for _, p := range pins {
-		if !build.VersionConstraintAllows(p.versions, newest) {
+		holds, err := build.VersionConstraintHolds(p.versions, newest)
+		if err != nil {
+			// Not a skip: an entry whose constraint cannot be read is one this
+			// check could not judge.
+			return nil, fmt.Errorf("%s: %w", p.label, err)
+		}
+		if !holds {
 			continue
 		}
 		if _, err := build.PinnedDigest(p.sha, newest); err != nil {

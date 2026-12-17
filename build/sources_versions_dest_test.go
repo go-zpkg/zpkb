@@ -117,17 +117,37 @@ func TestSourcesVersionsInvalidCarriesItsCode(t *testing.T) {
 	}
 }
 
-func TestVersionConstraintAllows(t *testing.T) {
+func TestVersionConstraintHolds(t *testing.T) {
 	for _, c := range []struct {
 		constraint any
 		version    string
 		want       bool
 	}{
-		{nil, "1.0", true}, {"", "1.0", true}, {3, "1.0", true},
+		{nil, "1.0", true}, {"", "1.0", true},
 		{"<2.12", "2.11.4", true}, {"<2.12", "2.12.1", false},
 	} {
-		if got := VersionConstraintAllows(c.constraint, c.version); got != c.want {
-			t.Errorf("VersionConstraintAllows(%v, %s) = %v, want %v", c.constraint, c.version, got, c.want)
+		got, err := VersionConstraintHolds(c.constraint, c.version)
+		if err != nil || got != c.want {
+			t.Errorf("VersionConstraintHolds(%v, %s) = %v, %v; want %v", c.constraint, c.version, got, err, c.want)
+		}
+	}
+}
+
+// Fail closed: what cannot be read is an error, not a guess in either direction.
+func TestVersionConstraintHoldsFailsClosed(t *testing.T) {
+	for _, c := range []struct {
+		name       string
+		constraint any
+		version    string
+	}{
+		{"a number", 3, "1.0"},
+		{"a list", []any{"^2"}, "1.0"},
+		{"outside the grammar", "latest", "1.0"},
+		{"an unparseable version", "<2", "not-a-version"},
+		{"an empty version", "<2", ""},
+	} {
+		if got, err := VersionConstraintHolds(c.constraint, c.version); err == nil || got {
+			t.Errorf("%s: got %v, %v; want an error", c.name, got, err)
 		}
 	}
 }
