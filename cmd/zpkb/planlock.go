@@ -73,6 +73,12 @@ func planLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Target,
 			fail(fmt.Sprintf("no recipe: %v", err))
 			continue
 		}
+		// The builder's own sha256 rule (build.PinnedDigest): a recipe that pins
+		// versions refuses one it does not name, so a lock that pins it is a lock
+		// whose build is refused after the plan said yes.
+		if rerr := recipePinRefusal(r, p.Version); rerr != nil {
+			fail("the build would refuse this version: " + rerr.Error())
+		}
 		misses = nil
 		_, perr := runner.Plan(r, p.Project, "="+p.Version, tgt)
 		// The base toolchain is injected into every build's environment and is

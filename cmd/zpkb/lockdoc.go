@@ -51,7 +51,13 @@ var lockList = versions.List
 // newest regardless wrote an inconsistent closure (go-zpkg/packages#601: zlib.net
 // 1.4 beside a dependent that asks for =1.3.1). err is a failure to read the
 // versions at all.
-func lockCandidates(spec any, rootPin string, cs []string) (first []lockCand, more func() ([]lockCand, error), conflict string, err error) {
+//
+// pins are the recipe's sha256 entries. A version the build would refuse
+// (build.PinnedDigest, the builder's own rule) is NOT a candidate, however well
+// it satisfies the demands: a lock must not pin what the build refuses. A recipe
+// with no pins filters nothing. list reads the versions (lockList, or the
+// solver's memo of it).
+func lockCandidates(spec any, pins []pinEntry, list func(any) ([]versions.VersionTag, error), rootPin string, cs []string) (first []lockCand, more func() ([]lockCand, error), conflict string, err error) {
 	if rootPin != "" {
 		// The operator was specific, so the root's constraint chooses; a
 		// dependent that disagrees is a conflict to name, not to override.
@@ -63,15 +69,18 @@ func lockCandidates(spec any, rootPin string, cs []string) (first []lockCand, mo
 			return nil, nil, fmt.Sprintf("the root constraint %q picks %s, which does not satisfy every demand: %s",
 				rootPin, v, strings.Join(cs, " and ")), nil
 		}
+		if perr := pinRefusal(pins, v); perr != nil {
+			return nil, nil, fmt.Sprintf("the root constraint %q picks %s, which the build refuses: %v", rootPin, v, perr), nil
+		}
 		return []lockCand{{v, tag}}, nil, "", nil
 	}
-	if len(cs) == 0 {
+	if len(cs) == 0 && len(pins) == 0 {
 		v, tag, err := lockResolve(spec, "")
 		if err != nil {
 			return nil, nil, "", err
 		}
 		return []lockCand{{v, tag}}, func() ([]lockCand, error) {
-			vts, err := lockList(spec)
+			vts, err := list(spec)
 			if err != nil {
 				return nil, err
 			}
@@ -84,7 +93,7 @@ func lockCandidates(spec any, rootPin string, cs []string) (first []lockCand, mo
 			return rest, nil
 		}, "", nil
 	}
-	vts, err := lockList(spec)
+	vts, err := list(spec)
 	if err != nil {
 		return nil, nil, "", err
 	}
@@ -101,13 +110,23 @@ func lockCandidates(spec any, rootPin string, cs []string) (first []lockCand, mo
 		return nil, nil, fmt.Sprintf("no version satisfies every demand: %s (%d candidate(s))",
 			strings.Join(cs, " and "), len(all)), nil
 	}
-	return first, nil, "", nil
+	// Of the versions the demands allow, only those the build accepts.
+	allowed := first[:0:0]
+	for _, c := range first {
+		if pinRefusal(pins, c.version) == nil {
+			allowed = append(allowed, c)
+		}
+	}
+	if len(allowed) == 0 {
+		return nil, nil, noPinnedVersion(pins, cs), nil
+	}
+	return allowed, nil, "", nil
 }
 
 // lockPick chooses the version a project is pinned to given what is demanded of
 // it: the first of lockCandidates.
 func lockPick(spec any, rootPin string, cs []string) (string, string, error) {
-	first, _, conflict, err := lockCandidates(spec, rootPin, cs)
+	first, _, conflict, err := lockCandidates(spec, nil, lockList, rootPin, cs)
 	switch {
 	case err != nil:
 		return "", "", err
@@ -136,6 +155,11 @@ func pinViolations(set *logical.Set, overlayDir, pantryDir string, tgt target.Ta
 		r, _, err := recipeLoader(set, overlayDir, pantryDir, p.Project)
 		if err != nil || r == nil {
 			continue // already reported as unresolved by the pick
+		}
+		// The solver never offers an unpinned version, but a runnable lock swaps
+		// in a PUBLISHED one afterwards: that one is judged here as well.
+		if perr := recipePinRefusal(r, p.Version); perr != nil {
+			out = append(out, fmt.Sprintf("%s %s: the build would refuse this version: %v", p.Project, p.Version, perr))
 		}
 		// The build's side is what the planner asks of the lock (`zpkb plan
 		// --lock`): the build dependencies AND the base toolchain the build

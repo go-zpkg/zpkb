@@ -44,31 +44,7 @@ var lintResolve = versions.Resolve
 // candidate, a regexp that matches nothing), because only the second is a
 // recipe defect.
 func newestPinGaps(spec, dist, sources any) ([]string, error) {
-	type pinned struct {
-		label string
-		sha   any
-		// versions is the entry's `versions` constraint: an entry that does not
-		// hold for the newest version is not judged against its pins.
-		versions any
-	}
-	var pins []pinned
-	addEntry := func(label string, e any) {
-		if m, ok := e.(map[string]any); ok && m["sha256"] != nil {
-			pins = append(pins, pinned{label, m["sha256"], m["versions"]})
-		}
-	}
-	if lst, ok := dist.([]any); ok {
-		for i, e := range lst {
-			addEntry(fmt.Sprintf("distributable[%d]", i), e)
-		}
-	} else {
-		addEntry("distributable", dist)
-	}
-	if lst, ok := sources.([]any); ok {
-		for i, e := range lst {
-			addEntry(fmt.Sprintf("sources[%d]", i), e)
-		}
-	}
+	pins := pinEntries(dist, sources)
 	if len(pins) == 0 {
 		return nil, nil
 	}

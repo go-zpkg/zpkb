@@ -113,7 +113,7 @@ func TestLockSaysWhenOlderVersionsCouldNotBeListed(t *testing.T) {
 
 // Demands no version satisfies are a conflict naming them, not an empty list.
 func TestLockCandidatesNamesDemandsNoVersionSatisfies(t *testing.T) {
-	first, more, conflict, err := lockCandidates([]any{"1.3.1", "1.4"}, "", []string{"=9"})
+	first, more, conflict, err := lockCandidates([]any{"1.3.1", "1.4"}, nil, lockList, "", []string{"=9"})
 	if err != nil || first != nil || more != nil || !strings.Contains(conflict, "no version satisfies every demand: =9 (2 candidate(s))") {
 		t.Errorf("first=%v more=%v conflict=%q err=%v", first, more != nil, conflict, err)
 	}
