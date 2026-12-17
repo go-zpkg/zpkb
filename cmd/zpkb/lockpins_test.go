@@ -209,7 +209,10 @@ func TestOlderRootCandidateIgnoresAFailedListing(t *testing.T) {
 	if c := olderRootCandidates(nil, pins, list, ">=1<2", nil); len(c) != 0 {
 		t.Errorf("candidates %v from a failed listing", c)
 	}
-	if c := olderRootCandidates(nil, pins, list, "not a range ((", nil); len(c) != 0 {
+	okList := func(any) ([]versions.VersionTag, error) {
+		return []versions.VersionTag{{Version: "1.4", Tag: "v1.4"}}, nil
+	}
+	if c := olderRootCandidates(nil, pins, okList, "not a range ((", nil); len(c) != 0 {
 		t.Errorf("candidates %v from an unreadable root", c)
 	}
 	if got := refusalNote(nil); got != "" {
