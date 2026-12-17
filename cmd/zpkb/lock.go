@@ -143,19 +143,16 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 	warn := func(s string) { fmt.Fprintln(stderr, s) }
 
 	walk := walkLock(lset, *overlayDir, *pantryDir, tgt, fs.Args(), warn)
-	order, demands, read, rootPins := walk.order, walk.demands, walk.read, walk.rootPins
+	order, read, rootPins := walk.order, walk.read, walk.rootPins
 	if len(order) == 0 {
 		fmt.Fprintln(stderr, "lock: the closure is empty — nothing was read, which is a failure and not a clean result")
 		return 1
 	}
 
-	// A root speaks for itself. Nothing else will: `demands` is built from
-	// DEPENDENTS, and a root has none — which is why `bk lock nodejs.org@22`
+	// A root speaks for itself (rootPins): what a project is asked is built from
+	// its DEPENDENTS, and a root has none — which is why `bk lock nodejs.org@22`
 	// used to write a file whose `roots` said 22 and whose pin said 26.
-	for proj, c := range rootPins {
-		demands[proj] = append(demands[proj], c)
-	}
-	pins, unresolved := resolveLock(lset, *overlayDir, *pantryDir, tgt, order, demands, read, *runnable, rootPins)
+	pins, unresolved := resolveLock(lset, *overlayDir, *pantryDir, tgt, order, read, *runnable, rootPins)
 
 	doc := lockDoc{
 		Version:   lockfileVersion,

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/go-zpkg/artifact"
+	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/logical"
 	"github.com/go-zpkg/zpkb/pantry"
 	"github.com/go-zpkg/zpkb/target"
@@ -34,6 +35,133 @@ type lockDoc = artifact.Lock
 // lockResolve is versions.Resolve, a variable so a test can hand resolveLock a
 // tag no recipe reachable offline produces (one longer than a lock may hold).
 var lockResolve = versions.Resolve
+
+// lockList is versions.List, a seam for the same reason: the candidates a
+// constrained pick filters.
+var lockList = versions.List
+
+// lockCandidates lists the versions a project may be pinned to, newest first.
+//
+// first is what is known without looking further: with nothing demanded, the
+// newest (versions.Resolve); with demands, every candidate that satisfies EVERY
+// one — the filter `zpkb factory` already applies (satisfyingAll), so a lock and
+// a build cannot disagree about the same demands. more, when not nil, reads the
+// older ones, and only a search that has run out of first calls it. conflict is
+// the reason nothing qualifies, naming the constraints: a lock that pinned the
+// newest regardless wrote an inconsistent closure (go-zpkg/packages#601: zlib.net
+// 1.4 beside a dependent that asks for =1.3.1). err is a failure to read the
+// versions at all.
+func lockCandidates(spec any, rootPin string, cs []string) (first []lockCand, more func() ([]lockCand, error), conflict string, err error) {
+	if rootPin != "" {
+		// The operator was specific, so the root's constraint chooses; a
+		// dependent that disagrees is a conflict to name, not to override.
+		v, tag, err := lockResolve(spec, rootPin)
+		if err != nil {
+			return nil, nil, "", err
+		}
+		if len(satisfyingAll([]string{v}, cs)) == 0 {
+			return nil, nil, fmt.Sprintf("the root constraint %q picks %s, which does not satisfy every demand: %s",
+				rootPin, v, strings.Join(cs, " and ")), nil
+		}
+		return []lockCand{{v, tag}}, nil, "", nil
+	}
+	if len(cs) == 0 {
+		v, tag, err := lockResolve(spec, "")
+		if err != nil {
+			return nil, nil, "", err
+		}
+		return []lockCand{{v, tag}}, func() ([]lockCand, error) {
+			vts, err := lockList(spec)
+			if err != nil {
+				return nil, err
+			}
+			var rest []lockCand
+			for _, vt := range vts {
+				if vt.Version != v {
+					rest = append(rest, lockCand{vt.Version, vt.Tag})
+				}
+			}
+			return rest, nil
+		}, "", nil
+	}
+	vts, err := lockList(spec)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	all := make([]string, 0, len(vts))
+	tags := make(map[string]string, len(vts))
+	for _, vt := range vts {
+		all = append(all, vt.Version)
+		tags[vt.Version] = vt.Tag
+	}
+	for _, v := range satisfyingAll(all, cs) {
+		first = append(first, lockCand{v, tags[v]})
+	}
+	if len(first) == 0 {
+		return nil, nil, fmt.Sprintf("no version satisfies every demand: %s (%d candidate(s))",
+			strings.Join(cs, " and "), len(all)), nil
+	}
+	return first, nil, "", nil
+}
+
+// lockPick chooses the version a project is pinned to given what is demanded of
+// it: the first of lockCandidates.
+func lockPick(spec any, rootPin string, cs []string) (string, string, error) {
+	first, _, conflict, err := lockCandidates(spec, rootPin, cs)
+	switch {
+	case err != nil:
+		return "", "", err
+	case conflict != "":
+		return "", "", fmt.Errorf("%s", conflict)
+	}
+	return first[0].version, first[0].tag, nil
+}
+
+// pinViolations judges the pins against each other, EXACTLY the way a build
+// reads them: every runtime and build dependency of a pinned project, reduced
+// for the target at that project's PINNED version, must be satisfied by the
+// version the lock pins for it. A pin that no longer satisfies its dependent is
+// a hole, said by edge, not a lock to be committed.
+//
+// A dependency the lock does not pin is not judged here (it is not a version
+// the lock chose); one whose pinned version cannot be parsed IS a violation,
+// because "cannot compare" must not read as "holds".
+func pinViolations(set *logical.Set, overlayDir, pantryDir string, tgt target.Target, pins []lockedPin) []string {
+	at := make(map[string]string, len(pins))
+	for _, p := range pins {
+		at[p.Project] = p.Version
+	}
+	var out []string
+	for _, p := range pins {
+		r, _, err := recipeLoader(set, overlayDir, pantryDir, p.Project)
+		if err != nil || r == nil {
+			continue // already reported as unresolved by the pick
+		}
+		// The build's side is what the planner asks of the lock (`zpkb plan
+		// --lock`): the build dependencies AND the base toolchain the build
+		// injects, so a lock this writes is one that plan does not refuse.
+		for _, kind := range []struct {
+			name string
+			deps map[string]string
+		}{
+			{"runtime", build.ReduceDepsAt(r.Dependencies, tgt, p.Version)},
+			{"build", build.EvalToolConstraintsAt(p.Project, r.Dependencies, build.BuildDeps(r), tgt, p.Version)},
+		} {
+			for dep, cons := range kind.deps {
+				dv, pinned := at[dep]
+				if !pinned || cons == "" || cons == "*" {
+					continue
+				}
+				if artifact.ParseVer(dv).Raw == "" || !artifact.ParseVer(dv).Satisfies(cons) {
+					out = append(out, fmt.Sprintf("%s %s: %s dependency %s %q is not satisfied by the pinned %s",
+						p.Project, p.Version, kind.name, dep, cons, dv))
+				}
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
+}
 
 // lockfileVersion is artifact's, so a bump cannot be made in one repository
 // and missed in the other.
@@ -67,29 +195,49 @@ var buildInfo = debug.ReadBuildInfo
 // They are different sets — see lockpublished.go, where the measurement is.
 // rootPins carries the constraint a ROOT was named with, if any.
 //
-// ⛔ ONLY a root's own, and only one. `versions.Resolve` takes a single
-// constraint while `demands` is a list, and folding several into one is the
-// intersection problem of go-zpkg/bk#140 — not something to invent here. A
-// root is the case where there is exactly one and nothing else speaks for it,
-// so it is the case that can be fixed without pretending to solve the rest.
+// The versions are chosen first, all of them, by lockSolver: what a project is
+// asked is read from its dependents' recipes at the version each was chosen at
+// (runtime dependencies, build dependencies and the base toolchain), and a
+// root's own constraint is read by versions.Resolve's grammar, apart from the
+// dependents', which are artifact's.
 func resolveLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Target,
-	order []string, demands map[string][]string, read map[string][]*pantry.Recipe, runnable bool,
+	order []string, read map[string][]*pantry.Recipe, runnable bool,
 	rootPins map[string]string) ([]lockedPin, []string) {
 	var pins []lockedPin
 	var unresolved []string
 	hashes := map[string]string{}
+	noRecipe := map[string]string{}
+	recipes := map[string]*pantry.Recipe{}
 	for _, proj := range order {
 		r, _, err := recipeLoader(set, overlayDir, pantryDir, proj)
 		if err != nil || r == nil {
-			unresolved = append(unresolved, fmt.Sprintf("%s (no recipe: %v)", proj, err))
+			noRecipe[proj] = fmt.Sprintf("%s (no recipe: %v)", proj, err)
 			continue
 		}
-		v, resolvedTag, err := lockResolve(r.Versions, rootPins[proj])
-		if err != nil || v == "" {
-			unresolved = append(unresolved, fmt.Sprintf("%s (%v)", proj, err))
+		recipes[proj] = r
+	}
+	solver := newLockSolver(tgt, order, recipes, rootPins)
+	chosen, why := solver.run()
+	lockObserve(solver)
+	for _, proj := range order {
+		if msg, bad := noRecipe[proj]; bad {
+			unresolved = append(unresolved, msg)
 			continue
 		}
+		if msg, bad := why[proj]; bad {
+			unresolved = append(unresolved, fmt.Sprintf("%s (%s)", proj, msg))
+			continue
+		}
+		// Every project with a recipe is either chosen or in why (run sets one of
+		// the two), so cand is never the zero value here.
+		cand := chosen[proj]
+		v, resolvedTag := cand.version, cand.tag
 		if runnable {
+			// What is demanded of it, from the dependents as chosen.
+			cs, _, _ := solver.demandsOn(proj, len(solver.rev))
+			if rp := rootPins[proj]; rp != "" {
+				cs = append(cs, rp)
+			}
 			// A project with nothing published for this platform is a HOLE
 			// in a runnable lock, not a pin to quietly leave at the recipe's
 			// version: the whole promise of the mode is that `zpkx --lock`
@@ -97,7 +245,7 @@ func resolveLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Targ
 			// OSDir, because this asks the registry for a path, and the path
 			// carries the libc. Asking under "linux" for a musl lock would
 			// resolve to glibc bottles and call the lock runnable.
-			pv, perr := publishedVersionFor(proj, demands[proj], tgt.OSDir(), tgt.Arch)
+			pv, perr := publishedVersionFor(proj, cs, tgt.OSDir(), tgt.Arch)
 			if perr != nil {
 				unresolved = append(unresolved, fmt.Sprintf("%s (nothing published for %s: %v)", proj, tgt.Slug(), perr))
 				continue
@@ -130,6 +278,9 @@ func resolveLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Targ
 	// diff. Topological order changes when an unrelated dependency moves, and
 	// every line would then appear to have changed.
 	sort.Slice(pins, func(i, j int) bool { return pins[i].Project < pins[j].Project })
+	// After the pick, because a build dependency's constraint depends on the
+	// version of the project that asks, which is only known now.
+	unresolved = append(unresolved, pinViolations(set, overlayDir, pantryDir, tgt, pins)...)
 	return pins, unresolved
 }
 
@@ -231,7 +382,7 @@ func checkLock(want lockDoc, roots []string, pantryDir, overlayDir, overridesDir
 	// of movement that never happened, which is the one thing --check must not
 	// produce.
 	walk := walkLock(lset, overlayDir, pantryDir, tgt, roots, warn)
-	order, demands, read, rootPins := walk.order, walk.demands, walk.read, walk.rootPins
+	order, read, rootPins := walk.order, walk.read, walk.rootPins
 	if len(order) == 0 {
 		fmt.Fprintln(stderr, "lock: the closure is empty — nothing was read, so this says nothing about the lock")
 		return 2
@@ -243,10 +394,7 @@ func checkLock(want lockDoc, roots []string, pantryDir, overlayDir, overridesDir
 	// roots and platform for the same reason, and takes the mode from the
 	// file just as it takes those.
 	mode := artifact.LockPinned(want)
-	for proj, c := range rootPins {
-		demands[proj] = append(demands[proj], c)
-	}
-	now, unresolved := resolveLock(lset, overlayDir, pantryDir, tgt, order, demands, read, mode == artifact.PinsPublished, rootPins)
+	now, unresolved := resolveLock(lset, overlayDir, pantryDir, tgt, order, read, mode == artifact.PinsPublished, rootPins)
 
 	fmt.Fprintf(stdout, "lock: %s · %s · %d pinned, %s · pinned from the %s\n",
 		platform, want.Generated, len(want.Pins), lockAge(want.Generated, lockNow()), mode)

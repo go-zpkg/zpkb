@@ -310,6 +310,15 @@ func TestLockDispatch(t *testing.T) {
 	}
 }
 
+// TestPlanDispatch covers the main-loop `case "plan"` route: the word reaches
+// runPlan, whose first refusal is the missing --lock.
+func TestPlanDispatch(t *testing.T) {
+	code, _, errs := run2(t, "plan")
+	if code != 2 || !strings.Contains(errs, "plan: --lock is required") {
+		t.Errorf("dispatch plan code=%d err=%q", code, errs)
+	}
+}
+
 // specHash is a MERKLE hash, and this is the control that says so: a change
 // to a leaf must move the leaf AND everything above it, and a change at the
 // top must move the top ALONE.
