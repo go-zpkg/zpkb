@@ -142,3 +142,44 @@ func TestDeclarePinNormalisesAndClears(t *testing.T) {
 		t.Error("an empty digest did not clear the pin")
 	}
 }
+
+// checkMirrorBytes holds both sides: bytes that did not come from a mirror pass,
+// mirror bytes with no pin are refused, mirror bytes with a pin pass only when
+// they match.
+func TestCheckMirrorBytesBothSides(t *testing.T) {
+	const u = "https://ftp.gnu.org/gnu/x/x-1.tar.gz"
+	t.Cleanup(func() { DeclarePin(u, ""); takeViaMirror(u) })
+	if err := checkMirrorBytes(u, "aa"); err != nil {
+		t.Errorf("bytes not from a mirror refused: %v", err)
+	}
+	markViaMirror(u, "m")
+	if err := checkMirrorBytes(u, "aa"); !errors.Is(err, ErrMirrorDigestMismatch) {
+		t.Errorf("unpinned mirror bytes: err=%v, want ErrMirrorDigestMismatch", err)
+	}
+	DeclarePin(u, "aa")
+	markViaMirror(u, "m")
+	if err := checkMirrorBytes(u, "aa"); err != nil {
+		t.Errorf("matching mirror bytes refused: %v", err)
+	}
+	markViaMirror(u, "m")
+	if err := checkMirrorBytes(u, "bb"); !errors.Is(err, ErrMirrorDigestMismatch) {
+		t.Errorf("wrong mirror bytes: err=%v", err)
+	}
+}
+
+// fromChain reports ok=false when there is nothing to ask, and ok=true with an
+// error and no response when every mirror failed.
+func TestFromChainResults(t *testing.T) {
+	srv, _ := mirrorServer(t, gzMagic+"x")
+	guardEnv(t, srv.URL)
+	other, _ := http.NewRequest(http.MethodGet, "https://example.org/gnu/x.tar.gz", nil)
+	if resp, ok, err := fromChain("https://example.org/gnu/x.tar.gz", other, dialTimeout()); resp != nil || ok || err != nil {
+		t.Errorf("non-GNU URL: resp=%v ok=%v err=%v, want nothing to ask", resp, ok, err)
+	}
+	gnu, _ := http.NewRequest(http.MethodGet, gnuTarball, nil)
+	srv.Close()
+	resp, ok, err := fromChain(gnuTarball, gnu, dialTimeout())
+	if resp != nil || !ok || err == nil {
+		t.Errorf("dead chain: resp=%v ok=%v err=%v, want ok with an error", resp, ok, err)
+	}
+}
