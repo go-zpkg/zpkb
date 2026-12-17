@@ -73,6 +73,11 @@ type Runner struct {
 	// Nil disables verification — what a test that does not care about it wants;
 	// the real runner always sets it.
 	FetchSHA func(shaURL, archiveName string) (string, error)
+	// DeclarePin tells the fetcher, before a fetch, that url is pinned to a
+	// sha256 by the recipe. A GNU download that cannot reach ftp.gnu.org is read
+	// from a mirror only for a pinned URL (the digest is what makes a mirror
+	// safe). Nil is allowed: nothing is declared and no mirror is used.
+	DeclarePin func(url, sha256hex string)
 	// Offline is set for a run that must not touch the network: a `sha:`
 	// checksum URL is then not fetched (see verifyChecksum).
 	Offline       bool
@@ -437,6 +442,7 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 		// killing an otherwise-buildable recipe. Only fail if every candidate does.
 		var fetchErr, otherErr error
 		for i, src := range srcs {
+			r.declarePin(src)
 			var got string
 			if src.git {
 				got, fetchErr = r.FetchGit(src.url, src.ref, paths.Build)
@@ -523,6 +529,7 @@ func (r *Runner) BuildPlan(p Plan, recipe *pantry.Recipe, project string, tgt, h
 	}
 	for _, src := range extras {
 		dst := filepath.Join(paths.Build, src.dest)
+		r.declarePin(src)
 		var got string
 		var fetchErr error
 		if src.file {
@@ -1350,6 +1357,14 @@ var ErrChecksumMismatch = errors.New("build: source checksum mismatch")
 // disagrees, and is treated as a build failure too: "the upstream's checksum
 // was unavailable, so we built anyway" is exactly the reasoning that leaves a
 // verification permanently disarmed.
+// declarePin hands the recipe's pinned sha256 of src, if any, to the fetcher
+// before the fetch, so a GNU mirror may be used for it (see Runner.DeclarePin).
+func (r *Runner) declarePin(src source) {
+	if r.DeclarePin != nil && src.sha256 != "" && !src.git {
+		r.DeclarePin(src.url, src.sha256)
+	}
+}
+
 func (r *Runner) verifyChecksum(src source, got string) error {
 	// ⛔ THE PINNED DIGEST IS CHECKED FIRST, AND IT IS THE STRONGER CONTROL.
 	// `sha:` names a .sha256 served by the same host as the archive, so it

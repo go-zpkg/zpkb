@@ -20,9 +20,11 @@ import (
 //     later request to it in THIS PROCESS fails at once, naming the first
 //     failure. In memory only; the next run asks again.
 //  2. Mirror: a request for https://ftp.gnu.org/gnu/... that failed to be
-//     answered is asked again of GNUMirrorEnv (default https://ftpmirror.gnu.org).
-//     A mirror changes WHERE bytes come from, never what is accepted: sources
-//     are digest-pinned by the caller against the ORIGINAL URL.
+//     answered is asked again of each mirror of the chain GNUMirrorEnv names
+//     (default DefaultGNUMirrors), in order, each with its own breaker entry.
+//     A mirror changes WHERE bytes come from, never what is accepted: a source
+//     is fetched from a mirror only when the recipe pins its sha256, and the
+//     bytes are refused unless they hash to it.
 
 // GNUMirrorEnv names the environment variable that overrides the GNU mirror.
 // "off" (or "none") disables the fallback.
@@ -31,7 +33,25 @@ const GNUMirrorEnv = "ZPKB_GNU_MIRROR"
 // GNUHost is the host whose /gnu/ requests have a mirror.
 const GNUHost = "ftp.gnu.org"
 
-const defaultGNUMirror = "https://ftpmirror.gnu.org"
+// DefaultGNUMirrors is the chain asked, in order, when ZPKB_GNU_MIRROR is unset.
+// Seed pass 1f (2026-12-17) showed that ftp.gnu.org AND ftpmirror.gnu.org time
+// out together from one runner: both are in the FSF's own network (209.51.188.0/24),
+// so a mirror there shares the failure it is meant to cover. The rest of the
+// chain is outside it, taken from the official list at
+// https://www.gnu.org/prep/ftp.html (read 2026-12-17; each serves /gnu/<project>/):
+//
+//   - ftpmirror.gnu.org: the FSF redirector, which sends the client to a
+//     nearby third-party mirror when the FSF network is reachable;
+//   - mirrors.kernel.org: kernel.org, United States;
+//   - ftp.fau.de: Friedrich-Alexander-Universitat Erlangen-Nurnberg, Germany.
+//
+// Each entry is a base URL: scheme, host and an optional path prefix put before
+// the request's /gnu/... path.
+var DefaultGNUMirrors = []string{
+	"https://ftpmirror.gnu.org",
+	"https://mirrors.kernel.org",
+	"https://ftp.fau.de",
+}
 
 // Breaker remembers, per host, the failure that opened its circuit.
 type Breaker struct {
@@ -68,34 +88,71 @@ func (b *Breaker) Reset() {
 	b.mu.Unlock()
 }
 
-// GNUMirrorBase is the mirror to ask for a GNU request, "" when disabled.
-// getenv is injected so a test needs no process environment.
-func GNUMirrorBase(getenv func(string) string) string {
-	m := strings.TrimRight(strings.TrimSpace(getenv(GNUMirrorEnv)), "/")
-	switch strings.ToLower(m) {
+// GNUMirrorBases is the ordered mirror chain for a GNU request, empty when the
+// fallback is off. ZPKB_GNU_MIRROR unset gives DefaultGNUMirrors; "off"/"none"
+// gives nothing; otherwise it is a list of base URLs separated by commas or
+// white space (a single value, the form of #560, is a list of one and REPLACES
+// the default chain). getenv is injected so a test needs no process environment.
+func GNUMirrorBases(getenv func(string) string) []string {
+	raw := strings.TrimSpace(getenv(GNUMirrorEnv))
+	switch strings.ToLower(strings.Trim(raw, "/")) {
 	case "":
-		return defaultGNUMirror
+		return append([]string(nil), DefaultGNUMirrors...)
 	case "off", "none":
-		return ""
+		return nil
 	}
-	return m
+	var out []string
+	for _, f := range strings.FieldsFunc(raw, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' || r == '\n' }) {
+		if f = strings.TrimRight(f, "/"); f != "" {
+			out = append(out, f)
+		}
+	}
+	return out
 }
 
-// GNUMirrorRequest rewrites a request for https://ftp.gnu.org/gnu/... onto the
-// mirror; ok is false for any other request or when the fallback is off.
+// GNUMirrorBase is the first mirror of the chain, "" when disabled.
+func GNUMirrorBase(getenv func(string) string) string {
+	if b := GNUMirrorBases(getenv); len(b) > 0 {
+		return b[0]
+	}
+	return ""
+}
+
+// IsGNURequest reports whether req is for https://ftp.gnu.org/gnu/...: the only
+// requests that have mirrors.
+func IsGNURequest(req *http.Request) bool {
+	return req.URL.Host == GNUHost && strings.HasPrefix(req.URL.Path, "/gnu/")
+}
+
+// GNUMirrorRequests rewrites a request for https://ftp.gnu.org/gnu/... onto each
+// mirror of the chain, in order. An entry that is not an absolute URL, or is
+// ftp.gnu.org itself, is skipped; the result is empty for any other request or
+// when the fallback is off.
+func GNUMirrorRequests(req *http.Request, getenv func(string) string) []*http.Request {
+	if !IsGNURequest(req) {
+		return nil
+	}
+	var out []*http.Request
+	for _, base := range GNUMirrorBases(getenv) {
+		mu, err := url.Parse(base)
+		if err != nil || mu.Host == "" || mu.Host == GNUHost {
+			continue
+		}
+		m := req.Clone(req.Context())
+		u := *req.URL
+		u.Scheme, u.Host = mu.Scheme, mu.Host
+		u.Path = strings.TrimRight(mu.Path, "/") + u.Path
+		m.URL, m.Host = &u, ""
+		out = append(out, m)
+	}
+	return out
+}
+
+// GNUMirrorRequest is the first request of GNUMirrorRequests; ok is false when
+// there is none.
 func GNUMirrorRequest(req *http.Request, getenv func(string) string) (*http.Request, bool) {
-	if req.URL.Host != GNUHost || !strings.HasPrefix(req.URL.Path, "/gnu/") {
-		return nil, false
+	if ms := GNUMirrorRequests(req, getenv); len(ms) > 0 {
+		return ms[0], true
 	}
-	// An empty base (fallback off) parses to an empty Host and is refused below.
-	mu, err := url.Parse(GNUMirrorBase(getenv))
-	if err != nil || mu.Host == "" || mu.Host == GNUHost {
-		return nil, false
-	}
-	m := req.Clone(req.Context())
-	u := *req.URL
-	u.Scheme, u.Host = mu.Scheme, mu.Host
-	u.Path = strings.TrimRight(mu.Path, "/") + u.Path
-	m.URL, m.Host = &u, ""
-	return m, true
+	return nil, false
 }

@@ -140,6 +140,10 @@ func fetchToTemp(url string) (path, digest string, err error) {
 		if err != nil {
 			return "", "", err
 		}
+		if err := checkMirrorBytes(url, digest); err != nil {
+			osRemove(path)
+			return "", "", err
+		}
 		if Local != nil {
 			if err := Local.checkDownloaded(url, digest); err != nil {
 				osRemove(path)

@@ -3,6 +3,7 @@ package httpretry
 import (
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -37,8 +38,8 @@ func TestBreakerKeepsTheFirstFailureAndResets(t *testing.T) {
 
 func TestGNUMirrorBase(t *testing.T) {
 	for in, want := range map[string]string{
-		"":                       defaultGNUMirror,
-		"  ":                     defaultGNUMirror,
+		"":                       DefaultGNUMirrors[0],
+		"  ":                     DefaultGNUMirrors[0],
 		"off":                    "",
 		"NONE":                   "",
 		"https://m.example/pub/": "https://m.example/pub",
@@ -84,5 +85,50 @@ func TestGNUMirrorRequest(t *testing.T) {
 		if m, ok := GNUMirrorRequest(get(c.url), env(c.mirror)); ok || m != nil {
 			t.Errorf("%s: got a mirror request %v", name, m)
 		}
+	}
+}
+
+// The default chain leaves the FSF network: seed pass 1f lost ftp.gnu.org AND
+// ftpmirror.gnu.org together (one /24), so at least one entry must be elsewhere.
+func TestDefaultGNUMirrorChainLeavesTheFSFNetwork(t *testing.T) {
+	got := GNUMirrorBases(env(""))
+	if len(got) < 2 || got[0] != "https://ftpmirror.gnu.org" {
+		t.Fatalf("default chain = %v, want ftpmirror.gnu.org then at least one more", got)
+	}
+	outside := 0
+	for _, b := range got {
+		if !strings.HasSuffix(b, ".gnu.org") {
+			outside++
+		}
+	}
+	if outside == 0 {
+		t.Errorf("every default mirror is under gnu.org: %v", got)
+	}
+}
+
+func TestGNUMirrorBasesListForms(t *testing.T) {
+	for in, want := range map[string]string{
+		"off":                "",
+		" None ":             "",
+		"https://a.example/": "https://a.example",
+		"https://a.example,https://b.example/pub": "https://a.example https://b.example/pub",
+		"https://a.example  https://b.example\n,": "https://a.example https://b.example",
+	} {
+		if got := strings.Join(GNUMirrorBases(env(in)), " "); got != want {
+			t.Errorf("GNUMirrorBases(%q)=%q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestGNUMirrorRequestsKeepsOrderAndSkipsBadEntries(t *testing.T) {
+	r, _ := http.NewRequest(http.MethodGet, "https://ftp.gnu.org/gnu/bison/?C=M", nil)
+	ms := GNUMirrorRequests(r, env("https://ftp.gnu.org,nohost,https://a.example,https://b.example/pub"))
+	var got []string
+	for _, m := range ms {
+		got = append(got, m.URL.String())
+	}
+	want := "https://a.example/gnu/bison/?C=M https://b.example/pub/gnu/bison/?C=M"
+	if strings.Join(got, " ") != want {
+		t.Errorf("requests = %v, want %s", got, want)
 	}
 }

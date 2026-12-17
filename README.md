@@ -1871,11 +1871,27 @@ both in `versions`:
   process fails at once with `<host> skipped, it did not answer earlier in this
   run (first failure: …)`. It is kept in memory only; the next run asks again. An
   HTTP answer (404, 403) never opens it.
-- **GNU mirror for listings.** A failed `https://ftp.gnu.org/gnu/…` listing is
-  read from `https://ftpmirror.gnu.org` instead, and one line on stderr says so.
-  Set `ZPKB_GNU_MIRROR` to another base URL, or to `off`. Only the version
-  listing moves: source archives stay digest-pinned in the recipe, so a mirror
-  cannot change what is built.
+- **GNU mirror chain, for listings and for pinned sources.** A failed
+  `https://ftp.gnu.org/gnu/…` request is asked of an ordered chain of mirrors,
+  and one line on stderr names the mirror that answered. The default chain is
+  `https://ftpmirror.gnu.org`, then `https://mirrors.kernel.org` and
+  `https://ftp.fau.de`, both from the official list at
+  <https://www.gnu.org/prep/ftp.html>. The last two sit outside the FSF's
+  209.51.188.0/24, which `ftp.gnu.org` and `ftpmirror.gnu.org` share: the
+  2026-12-17 outage took both at once. Every mirror has its own breaker entry.
+  - `ZPKB_GNU_MIRROR` takes one base URL (it replaces the chain, as before), a
+    list separated by commas or spaces (tried in order), or `off`/`none`.
+  - A **version listing** always uses the chain.
+  - A **source archive** uses it only when it fails at the transport level (a
+    timeout, a refusal; never an HTTP 404) **and the recipe pins its `sha256:`**
+    (or the source lock records it). The digest is what makes a host we did not
+    choose safe: bytes from a mirror that do not hash to the pin are refused
+    (`ErrMirrorDigestMismatch`) and the next mirror is not tried. A source with
+    no pin is not read from a mirror, and stderr says so.
+  - Known limit: `sha:` checksum files and `.sig` signatures are still read from
+    `ftp.gnu.org` only (signatures are fetched at authoring time by
+    `zpkb sourcepin`), so a recipe that pins only through `sha:` still fails in
+    an outage; pin `sha256:` to survive one.
 
 ## Where it is proven to work
 

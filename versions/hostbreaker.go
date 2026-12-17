@@ -38,20 +38,22 @@ func withGNUMirror(req *http.Request, resp *http.Response, err error) (*http.Res
 	if !IsTransient(err) {
 		return resp, err
 	}
-	m, ok := gnuMirrorRequest(req)
-	if !ok {
-		return resp, err
+	// The chain, in order: the first mirror that answers 200 wins. Each has its
+	// own breaker entry (httpDoRetryingHost keys on the request's host), so a
+	// mirror that timed out once is skipped at once by every later listing.
+	for _, m := range httpretry.GNUMirrorRequests(req, osGetenv) {
+		mresp, merr := httpDoRetryingHost(m)
+		if merr != nil {
+			fmt.Fprintf(logw, "versions: GNU mirror %s did not answer either: %v\n", m.URL.Host, merr)
+			continue
+		}
+		if mresp.StatusCode != http.StatusOK {
+			mresp.Body.Close()
+			fmt.Fprintf(logw, "versions: GNU mirror %s answered %s; keeping %v\n", m.URL.Host, mresp.Status, err)
+			continue
+		}
+		fmt.Fprintf(logw, "versions: %s unreachable (%v); listing read from mirror %s\n", req.URL.Host, err, m.URL.Host)
+		return mresp, nil
 	}
-	mresp, merr := httpDoRetryingHost(m)
-	if merr != nil {
-		fmt.Fprintf(logw, "versions: GNU mirror %s did not answer either: %v\n", m.URL.Host, merr)
-		return resp, err
-	}
-	if mresp.StatusCode != http.StatusOK {
-		mresp.Body.Close()
-		fmt.Fprintf(logw, "versions: GNU mirror %s answered %s; keeping %v\n", m.URL.Host, mresp.Status, err)
-		return resp, err
-	}
-	fmt.Fprintf(logw, "versions: %s unreachable (%v); listing read from mirror %s\n", req.URL.Host, err, m.URL.Host)
-	return mresp, nil
+	return resp, err
 }
