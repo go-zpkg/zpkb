@@ -133,6 +133,22 @@ func TestVersionConstraintHolds(t *testing.T) {
 	}
 }
 
+// go-zpkg/zpkb#626 review: the builder used to treat a version it could not
+// compare as "the constraint holds" (versionAllowed) while lint, lock and plan
+// (VersionConstraintHolds) failed closed. The builder refuses too.
+func TestExtraSourcesRefuseAnUncomparableVersion(t *testing.T) {
+	for _, v := range []string{"not-a-version", "master", ""} {
+		_, err := extraSourcesOf([]any{map[string]any{"url": lz4Old, "sha256": digA, "versions": "<2"}}, v, "")
+		if err == nil || !strings.Contains(err.Error(), "cannot be compared") {
+			t.Errorf("version %q: err = %v; want a refusal", v, err)
+		}
+	}
+	// No constraint: any version is fine, as before.
+	if _, err := extraSourcesOf([]any{map[string]any{"url": lz4Old, "sha256": digA}}, "not-a-version", ""); err != nil {
+		t.Errorf("an entry with no versions refused an odd version: %v", err)
+	}
+}
+
 // Fail closed: what cannot be read is an error, not a guess in either direction.
 func TestVersionConstraintHoldsFailsClosed(t *testing.T) {
 	for _, c := range []struct {

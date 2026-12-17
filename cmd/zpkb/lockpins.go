@@ -24,21 +24,29 @@ type pinEntry struct {
 // version-keyed digest lives (#424 / v0.92.0).
 func pinEntries(dist, sources any) []pinEntry {
 	var pins []pinEntry
-	addEntry := func(label string, e any) {
+	// `versions` is honoured on a `sources:` entry only: that is the one place the
+	// builder reads it (build.extraSourcesOf). sourcesOf/oneSource never look at
+	// it on a distributable, so there it filters nothing and must not here
+	// either (go-zpkg/zpkb#626 review).
+	addEntry := func(label string, e any, honourVersions bool) {
 		if m, ok := e.(map[string]any); ok && m["sha256"] != nil {
-			pins = append(pins, pinEntry{label, m["sha256"], m["versions"]})
+			var vs any
+			if honourVersions {
+				vs = m["versions"]
+			}
+			pins = append(pins, pinEntry{label, m["sha256"], vs})
 		}
 	}
 	if lst, ok := dist.([]any); ok {
 		for i, e := range lst {
-			addEntry(fmt.Sprintf("distributable[%d]", i), e)
+			addEntry(fmt.Sprintf("distributable[%d]", i), e, false)
 		}
 	} else {
-		addEntry("distributable", dist)
+		addEntry("distributable", dist, false)
 	}
 	if lst, ok := sources.([]any); ok {
 		for i, e := range lst {
-			addEntry(fmt.Sprintf("sources[%d]", i), e)
+			addEntry(fmt.Sprintf("sources[%d]", i), e, true)
 		}
 	}
 	return pins
@@ -87,13 +95,26 @@ func recipePinRefusal(r *pantry.Recipe, version string) error {
 
 // noPinnedVersion is the sentence for a project none of whose candidates the
 // build would accept.
-func noPinnedVersion(pins []pinEntry, cs []string) string {
+//
+// refusal is the build's reason for the newest candidate (pinRefusal), or nil.
+// It is part of the sentence: an unreadable `versions` constraint or an
+// uncomparable version is not "pins only X", and hiding it sends the reader to
+// the wrong place.
+func noPinnedVersion(pins []pinEntry, cs []string, refusal error) string {
 	pinned := strings.Join(pinnedVersions(pins), ", ")
 	if pinned == "" {
 		pinned = "no version"
 	}
 	if len(cs) == 0 {
-		return fmt.Sprintf("no listed version is one the build accepts; sha256 pins only %s", pinned)
+		return fmt.Sprintf("no listed version is one the build accepts; sha256 pins only %s", pinned) + refusalNote(refusal)
 	}
-	return fmt.Sprintf("no pinned version satisfies every demand: %s; sha256 pins only %s", strings.Join(cs, " and "), pinned)
+	return fmt.Sprintf("no pinned version satisfies every demand: %s; sha256 pins only %s", strings.Join(cs, " and "), pinned) + refusalNote(refusal)
+}
+
+// refusalNote is the build's reason, as a sentence suffix; empty for nil.
+func refusalNote(refusal error) string {
+	if refusal == nil {
+		return ""
+	}
+	return fmt.Sprintf(" (the build refuses the newest: %v)", refusal)
 }

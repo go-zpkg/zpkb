@@ -119,6 +119,39 @@ func TestAnUnresolvedProjectFailsTheLock(t *testing.T) {
 	}
 }
 
+// go-zpkg/zpkb#626 review: exiting 1 after writing the file left a lock behind
+// for the next person to find and commit. A failed lock writes nothing, and
+// does not touch the one that was there.
+func TestAnUnresolvedProjectLeavesNoLockFile(t *testing.T) {
+	p, written := lockbed(t, map[string]string{
+		"lib.org": "distributable:\n  url: https://x/v{{version}}.tgz\nbuild:\n  script: [make]\n",
+	})
+	lockPath := filepath.Join(t.TempDir(), "x.lock.hcl")
+	sidecar := lockPath + ".sources"
+	oldLock, oldSide := []byte("# an earlier lock\n"), []byte("# an earlier sidecar\n")
+	if err := os.WriteFile(lockPath, oldLock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sidecar, oldSide, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var out, errb bytes.Buffer
+	if code := runLock([]string{"--recipe-dir", p, "-o", lockPath, "lib.org"}, &out, &errb); code != 1 {
+		t.Fatalf("code=%d; want 1 (err %q)", code, errb.String())
+	}
+	for path, want := range map[string][]byte{lockPath: oldLock, sidecar: oldSide} {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s = %q, %v; want it untouched (%q)", path, got, err, want)
+		}
+	}
+	if len(*written) != 0 {
+		t.Errorf("a failed lock wrote %d file(s)", len(*written))
+	}
+	if !strings.Contains(errb.String(), "unresolved: lib.org") {
+		t.Errorf("the hole was not named: %q", errb.String())
+	}
+}
+
 func TestLockRefusesAnEmptyRequest(t *testing.T) {
 	var out, errb bytes.Buffer
 	if code := runLock(nil, &out, &errb); code != 2 {

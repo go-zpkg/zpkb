@@ -182,6 +182,14 @@ func runLock(args []string, stdout, stderr io.Writer) int {
 	// which they wanted.
 	bad, failedLookups := unpublishedPins(pins, osn, arch)
 	reportUnpublished(stderr, pins, bad, failedLookups, *platform, lockModeOf(*runnable), len(unresolved))
+	if *out != "" && len(unresolved) > 0 {
+		// A lock with a hole is a failure, and a failure leaves no file: one
+		// written before exiting 1 is a lock the next person finds, trusts and
+		// commits (go-zpkg/zpkb#626 review). Without -o the text still goes to
+		// stdout, where it is not an artefact. The holes were named above.
+		fmt.Fprintf(stderr, "lock: %d unresolved project(s): nothing written to %s\n", len(unresolved), *out)
+		return 1
+	}
 	if *out != "" {
 		// The sidecar is bound to the lock bytes (its `lock` line), so it is
 		// computed first and written first: a crash between the two writes

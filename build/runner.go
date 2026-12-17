@@ -1028,7 +1028,14 @@ func extraSourcesOf(v any, version, tag string) ([]source, error) {
 			}
 			constraint = vs
 		}
-		excluded := constraint != "" && !versionAllowed(constraint, version)
+		// FAIL CLOSED, like VersionConstraintHolds (lint, lock and plan ask the
+		// same question): a version that cannot be compared with the constraint
+		// is a refusal of the build, not an entry fetched on a guess.
+		holds, herr := VersionConstraintHolds(constraint, version)
+		if herr != nil {
+			return nil, fmt.Errorf("sources[%d] %s: %w", i, str(d["url"]), herr)
+		}
+		excluded := constraint != "" && !holds
 		s, err := oneSourceDigest(d, version, toks, excluded)
 		if err != nil {
 			return nil, fmt.Errorf("sources[%d]: %w", i, err)
@@ -1209,18 +1216,11 @@ func sourceKey(s source) string {
 	return k
 }
 
-// versionAllowed reports whether a `versions` constraint holds for version. A
-// version that cannot be compared holds (the caller refuses it by name later),
-// so that the digest of an entry is not skipped on a guess.
-func versionAllowed(constraint, version string) bool {
-	v := artifact.ParseVer(version)
-	return v.Raw == "" || v.Satisfies(constraint)
-}
-
-// VersionConstraintHolds is the question versionAllowed answers, for callers
-// outside the package (`zpkb lint --check-newest-pinned`): a `sources:` entry
-// whose `versions` does not hold for the newest version is not judged against
-// that version's pins.
+// VersionConstraintHolds answers whether a `sources:` entry's `versions`
+// constraint holds for version. The builder (extraSourcesOf) and the callers
+// outside the package (`zpkb lint --check-newest-pinned`, `zpkb lock`, `zpkb
+// plan`) all ask this one function: a `sources:` entry whose `versions` does not
+// hold for a version is not judged against that version's pins.
 //
 // It FAILS CLOSED. An absent constraint (nil or "") holds for every version;
 // anything else must be a constraint the grammar reads, and the version must

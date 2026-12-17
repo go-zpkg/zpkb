@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-versions/semver"
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/logical"
@@ -70,6 +71,9 @@ func lockCandidates(spec any, pins []pinEntry, list func(any) ([]versions.Versio
 				rootPin, v, strings.Join(cs, " and ")), nil
 		}
 		if perr := pinRefusal(pins, v); perr != nil {
+			if older := olderRootCandidates(spec, pins, list, rootPin, cs); len(older) > 0 {
+				return older, nil, "", nil
+			}
 			return nil, nil, fmt.Sprintf("the root constraint %q picks %s, which the build refuses: %v", rootPin, v, perr), nil
 		}
 		return []lockCand{{v, tag}}, nil, "", nil
@@ -112,15 +116,56 @@ func lockCandidates(spec any, pins []pinEntry, list func(any) ([]versions.Versio
 	}
 	// Of the versions the demands allow, only those the build accepts.
 	allowed := first[:0:0]
+	var refusal error
 	for _, c := range first {
-		if pinRefusal(pins, c.version) == nil {
+		perr := pinRefusal(pins, c.version)
+		if perr == nil {
 			allowed = append(allowed, c)
+		} else if refusal == nil {
+			refusal = perr
 		}
 	}
 	if len(allowed) == 0 {
-		return nil, nil, noPinnedVersion(pins, cs), nil
+		return nil, nil, noPinnedVersion(pins, cs, refusal), nil
 	}
 	return allowed, nil, "", nil
+}
+
+// olderRootCandidates are the versions the root's constraint allows, the
+// demands allow and the build accepts, newest first. The root's resolved
+// version is only the NEWEST its constraint allows, and it is the one the build
+// refuses; a range root ("^1") also allows older ones, so a conflict named
+// because the newest is not pinned is a false one (go-zpkg/zpkb#626 review).
+//
+// The root is read by versions.Resolve's grammar (semver.ParseRange), where a
+// bare 1.3.1 is EXACT and has no older candidate; the demands are artifact's
+// (satisfyingAll), where a bare X is ^X. Mixing the two would swap the exact
+// version the operator named for a newer one.
+func olderRootCandidates(spec any, pins []pinEntry, list func(any) ([]versions.VersionTag, error), rootPin string, cs []string) []lockCand {
+	rng, err := semver.ParseRange(rootPin)
+	if err != nil {
+		return nil
+	}
+	vts, err := list(spec)
+	if err != nil {
+		return nil
+	}
+	all := make([]string, 0, len(vts))
+	tags := make(map[string]string, len(vts))
+	for _, vt := range vts {
+		all = append(all, vt.Version)
+		tags[vt.Version] = vt.Tag
+	}
+	var out []lockCand
+	for _, c := range satisfyingAll(all, cs) {
+		if sv, err := semver.ParseVersion(c); err != nil || !rng.Satisfies(sv) {
+			continue
+		}
+		if pinRefusal(pins, c) == nil {
+			out = append(out, lockCand{c, tags[c]})
+		}
+	}
+	return out
 }
 
 // lockPick chooses the version a project is pinned to given what is demanded of
