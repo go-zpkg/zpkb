@@ -127,9 +127,22 @@ func TestAnUnresolvedProjectLeavesNoLockFile(t *testing.T) {
 		"lib.org": "distributable:\n  url: https://x/v{{version}}.tgz\nbuild:\n  script: [make]\n",
 	})
 	lockPath := filepath.Join(t.TempDir(), "x.lock.hcl")
+	sidecar := lockPath + ".sources"
+	oldLock, oldSide := []byte("# an earlier lock\n"), []byte("# an earlier sidecar\n")
+	if err := os.WriteFile(lockPath, oldLock, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sidecar, oldSide, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	var out, errb bytes.Buffer
 	if code := runLock([]string{"--recipe-dir", p, "-o", lockPath, "lib.org"}, &out, &errb); code != 1 {
 		t.Fatalf("code=%d; want 1 (err %q)", code, errb.String())
+	}
+	for path, want := range map[string][]byte{lockPath: oldLock, sidecar: oldSide} {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Errorf("%s = %q, %v; want it untouched (%q)", path, got, err, want)
+		}
 	}
 	if len(*written) != 0 {
 		t.Errorf("a failed lock wrote %d file(s)", len(*written))

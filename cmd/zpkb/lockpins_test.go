@@ -163,16 +163,39 @@ func TestLockCandidatesRangeRootFallsBackToAPinnedOlderVersion(t *testing.T) {
 	if err != nil || conflict != "" || len(first) != 1 || first[0].version != "1.4" {
 		t.Errorf("first=%v conflict=%q err=%v", first, conflict, err)
 	}
-	// The demands choose among the root's candidates too.
+	// A dependent that disagrees with the root's newest is a conflict to name,
+	// not to override by walking the root back.
 	first, _, conflict, err = lockCandidates(spec, pins, lockList, ">=1<2", []string{"<1.5"})
-	if err != nil || conflict != "" || len(first) != 1 || first[0].version != "1.4" {
-		t.Errorf("with a demand: first=%v conflict=%q err=%v", first, conflict, err)
+	if err != nil || first != nil || !strings.Contains(conflict, "does not satisfy every demand") {
+		t.Errorf("with a disagreeing demand: first=%v conflict=%q err=%v", first, conflict, err)
 	}
+	// Every pinned version the root allows is a candidate, newest first, so the
+	// search can go further back.
+	pins = []pinEntry{{label: "distributable", sha: map[string]any{"1.4": dig, "1.3.1": dig}}}
+	first, _, conflict, err = lockCandidates(spec, pins, lockList, ">=1<2", nil)
+	if err != nil || conflict != "" || len(first) != 2 || first[0].version != "1.4" || first[1].version != "1.3.1" {
+		t.Errorf("several pinned: first=%v conflict=%q err=%v", first, conflict, err)
+	}
+	pins = []pinEntry{{label: "distributable", sha: map[string]any{"1.4": dig}}}
 	// Nothing in the range is pinned: still a conflict, naming the refusal.
 	pins = []pinEntry{{label: "distributable", sha: map[string]any{"9.9": dig}}}
 	first, _, conflict, err = lockCandidates(spec, pins, lockList, ">=1<2", nil)
 	if err != nil || first != nil || !strings.Contains(conflict, "which the build refuses") {
 		t.Errorf("first=%v conflict=%q err=%v", first, conflict, err)
+	}
+}
+
+// An exact root, bare or with =, must never be replaced by a newer version: the
+// root is read by versions.Resolve's grammar, where a bare 1.3.1 is exact (not
+// artifact's ^1.3.1). With only 1.4 pinned that is a conflict, never 1.4.
+func TestLockCandidatesExactRootIsNeverWalkedToANewerVersion(t *testing.T) {
+	pins := []pinEntry{{label: "distributable", sha: map[string]any{"1.4": dig}}}
+	spec := []any{"1.4", "1.3.1"}
+	for _, root := range []string{"1.3.1", "=1.3.1", "1.3", "~1.3"} {
+		first, _, conflict, err := lockCandidates(spec, pins, lockList, root, nil)
+		if err != nil || first != nil || !strings.Contains(conflict, "which the build refuses") {
+			t.Errorf("root %q: first=%v conflict=%q err=%v", root, first, conflict, err)
+		}
 	}
 }
 
@@ -183,8 +206,11 @@ func TestOlderRootCandidateIgnoresAFailedListing(t *testing.T) {
 	list := func(any) ([]versions.VersionTag, error) {
 		return []versions.VersionTag{{Version: "1.4", Tag: "v1.4"}}, errors.New("upstream gone")
 	}
-	if c, ok := olderRootCandidate(nil, pins, list, ">=1<2", nil); ok {
-		t.Errorf("candidate %v from a failed listing", c)
+	if c := olderRootCandidates(nil, pins, list, ">=1<2", nil); len(c) != 0 {
+		t.Errorf("candidates %v from a failed listing", c)
+	}
+	if c := olderRootCandidates(nil, pins, list, "not a range ((", nil); len(c) != 0 {
+		t.Errorf("candidates %v from an unreadable root", c)
 	}
 	if got := refusalNote(nil); got != "" {
 		t.Errorf("refusalNote(nil) = %q", got)

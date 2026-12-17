@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-versions/semver"
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/logical"
@@ -66,15 +67,12 @@ func lockCandidates(spec any, pins []pinEntry, list func(any) ([]versions.Versio
 			return nil, nil, "", err
 		}
 		if len(satisfyingAll([]string{v}, cs)) == 0 {
-			if c, ok := olderRootCandidate(spec, pins, list, rootPin, cs); ok {
-				return []lockCand{c}, nil, "", nil
-			}
 			return nil, nil, fmt.Sprintf("the root constraint %q picks %s, which does not satisfy every demand: %s",
 				rootPin, v, strings.Join(cs, " and ")), nil
 		}
 		if perr := pinRefusal(pins, v); perr != nil {
-			if c, ok := olderRootCandidate(spec, pins, list, rootPin, cs); ok {
-				return []lockCand{c}, nil, "", nil
+			if older := olderRootCandidates(spec, pins, list, rootPin, cs); len(older) > 0 {
+				return older, nil, "", nil
 			}
 			return nil, nil, fmt.Sprintf("the root constraint %q picks %s, which the build refuses: %v", rootPin, v, perr), nil
 		}
@@ -133,16 +131,24 @@ func lockCandidates(spec any, pins []pinEntry, list func(any) ([]versions.Versio
 	return allowed, nil, "", nil
 }
 
-// olderRootCandidate is the newest version of a range root the demands allow
-// and the build accepts. The root's resolved version is only the NEWEST its
-// constraint allows; a range root ("^1") also allows older ones, and naming a
-// conflict because the newest is not pinned is a false one (go-zpkg/zpkb#626
-// review). An exact root has no older candidate, so the caller names the
-// conflict as before.
-func olderRootCandidate(spec any, pins []pinEntry, list func(any) ([]versions.VersionTag, error), rootPin string, cs []string) (lockCand, bool) {
+// olderRootCandidates are the versions the root's constraint allows, the
+// demands allow and the build accepts, newest first. The root's resolved
+// version is only the NEWEST its constraint allows, and it is the one the build
+// refuses; a range root ("^1") also allows older ones, so a conflict named
+// because the newest is not pinned is a false one (go-zpkg/zpkb#626 review).
+//
+// The root is read by versions.Resolve's grammar (semver.ParseRange), where a
+// bare 1.3.1 is EXACT and has no older candidate; the demands are artifact's
+// (satisfyingAll), where a bare X is ^X. Mixing the two would swap the exact
+// version the operator named for a newer one.
+func olderRootCandidates(spec any, pins []pinEntry, list func(any) ([]versions.VersionTag, error), rootPin string, cs []string) []lockCand {
+	rng, err := semver.ParseRange(rootPin)
+	if err != nil {
+		return nil
+	}
 	vts, err := list(spec)
 	if err != nil {
-		return lockCand{}, false
+		return nil
 	}
 	all := make([]string, 0, len(vts))
 	tags := make(map[string]string, len(vts))
@@ -150,12 +156,16 @@ func olderRootCandidate(spec any, pins []pinEntry, list func(any) ([]versions.Ve
 		all = append(all, vt.Version)
 		tags[vt.Version] = vt.Tag
 	}
-	for _, c := range satisfyingAll(all, append([]string{rootPin}, cs...)) {
+	var out []lockCand
+	for _, c := range satisfyingAll(all, cs) {
+		if sv, err := semver.ParseVersion(c); err != nil || !rng.Satisfies(sv) {
+			continue
+		}
 		if pinRefusal(pins, c) == nil {
-			return lockCand{c, tags[c]}, true
+			out = append(out, lockCand{c, tags[c]})
 		}
 	}
-	return lockCand{}, false
+	return out
 }
 
 // lockPick chooses the version a project is pinned to given what is demanded of
