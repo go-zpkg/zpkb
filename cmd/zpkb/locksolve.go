@@ -9,6 +9,7 @@ import (
 	"github.com/go-zpkg/zpkb/build"
 	"github.com/go-zpkg/zpkb/pantry"
 	"github.com/go-zpkg/zpkb/target"
+	"github.com/go-zpkg/zpkb/versions"
 )
 
 // lockSearchBudget bounds the backtracking of lockSolver, in projects tried. A
@@ -57,6 +58,39 @@ type lockSolver struct {
 	edgeReads int // how many times a recipe's edges were computed, not cached
 	steps     int
 	cut       bool
+	// listed memoises a project's version listing: backtracking asks for the
+	// same project's versions once per visit, and each unmemoised ask is a
+	// remote read (versions.List).
+	listed map[string]listing
+	// pins are each project's sha256 entries, read once.
+	pins map[string][]pinEntry
+	// lists counts the listings really made (not memoised); a test reads it.
+	lists int
+}
+
+// listing is one memoised answer of lockList, error included: a registry that
+// failed is not asked again in the same run.
+type listing struct {
+	vts []versions.VersionTag
+	err error
+}
+
+// listFor is lockList for project, asked at most once per solver.
+func (s *lockSolver) listFor(project string) func(any) ([]versions.VersionTag, error) {
+	return func(spec any) ([]versions.VersionTag, error) {
+		if l, ok := s.listed[project]; ok {
+			return l.vts, l.err
+		}
+		s.lists++
+		vts, err := lockList(spec)
+		s.listed[project] = listing{vts, err}
+		return vts, err
+	}
+}
+
+// candidates is lockCandidates for project, with its sha256 pins and the memo.
+func (s *lockSolver) candidates(project string, cs []string) ([]lockCand, func() ([]lockCand, error), string, error) {
+	return lockCandidates(s.recipes[project].Versions, s.pins[project], s.listFor(project), s.rootPins[project], cs)
 }
 
 // lockObserve is called with the solver once it has run; a test reads its
@@ -70,6 +104,11 @@ func newLockSolver(tgt target.Target, order []string, recipes map[string]*pantry
 		errs:    map[string]error{},
 		moreErr: map[string]error{},
 		edgesAt: map[string]map[string][]string{},
+		listed:  map[string]listing{},
+		pins:    map[string][]pinEntry{},
+	}
+	for p, r := range recipes {
+		s.pins[p] = pinEntries(r.Distributable, r.Sources)
 	}
 	s.rev = dependentsFirst(tgt, order, recipes)
 	return s
@@ -184,7 +223,7 @@ func (s *lockSolver) solve(i int) (bool, map[int]bool) {
 	cs, srcs, _ := s.demandsOn(p, i)
 	// A conflict has no candidate (first and more are nil), so the loop below
 	// does not run and the failure is the demands that caused it.
-	first, more, _, err := lockCandidates(s.recipes[p].Versions, s.rootPins[p], cs)
+	first, more, _, err := s.candidates(p, cs)
 	if err != nil {
 		s.errs[p] = err
 		return s.solve(i + 1)
@@ -251,7 +290,7 @@ func (s *lockSolver) run() (map[string]lockCand, map[string]string) {
 	clear(s.errs)
 	for i, p := range s.rev {
 		cs, _, from := s.demandsOn(p, i)
-		first, _, conflict, err := lockCandidates(s.recipes[p].Versions, s.rootPins[p], cs)
+		first, _, conflict, err := s.candidates(p, cs)
 		switch {
 		case err != nil:
 			why[p] = err.Error()
