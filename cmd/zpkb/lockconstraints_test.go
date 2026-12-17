@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -144,21 +145,161 @@ func TestLockPickRefusesAListingThatFails(t *testing.T) {
 }
 
 // ⛔ THE LIBCXX SHAPE: a BUILD dependency's ceiling. The closure walk reads
-// runtime edges only, so cmake is not demanded of anything it can choose by;
-// the lock must still refuse a pin set in which the build cannot run.
-func TestLockRefusesAPinThatBreaksABuildDependency(t *testing.T) {
+// runtime edges only, so the pick must read the build edge too: cmake <3.29
+// chooses cmake 3.28, it is not pinned at 4.5 and reported afterwards.
+func TestLockPicksByABuildDependencyConstraint(t *testing.T) {
 	code, out, errs := lockOnce(t, map[string]string{
 		"app.org": appRecipe("", `lib.org: "=1.3.1"`),
 		"lib.org": libRecipe,
 	}, "app.org", "lib.org")
-	if code != 1 {
-		t.Fatalf("code=%d; want 1", code)
+	if code != 0 || !strings.Contains(out, `"lib.org" = { version = "1.3.1"`) {
+		t.Errorf("code=%d err=%q out=\n%s", code, errs, out)
 	}
-	if !strings.Contains(errs, `app.org 2.0: build dependency lib.org "=1.3.1" is not satisfied by the pinned 1.4`) {
-		t.Errorf("the violated edge is not named: %q", errs)
+}
+
+// A root that names a version the build dependency forbids is refused, with the
+// root constraint and the edge both named.
+func TestLockRefusesARootThatBreaksABuildDependency(t *testing.T) {
+	code, _, errs := lockOnce(t, map[string]string{
+		"app.org": appRecipe("", `lib.org: "=1.3.1"`),
+		"lib.org": libRecipe,
+	}, "app.org", "lib.org@1.4")
+	if code != 1 || !strings.Contains(errs, `the root constraint "1.4" picks 1.4, which does not satisfy every demand: =1.3.1`) {
+		t.Errorf("code=%d err=%q", code, errs)
 	}
-	if out == "" {
-		t.Errorf("the lock was not written beside its report")
+}
+
+// A scope that does not hold at the CHOSEN version of the dependent is not a
+// demand: at 2.0 only =1.4 is asked, the `<2` bound belongs to 1.x. Read as the
+// union of every scope, the two demands were "no version satisfies".
+func TestLockReadsAConstraintAtTheDependentsChosenVersion(t *testing.T) {
+	code, out, errs := lockOnce(t, map[string]string{
+		"app.org": "versions:\n  - 2.0\ndistributable:\n  url: https://x/v{{version}}.tgz\n" +
+			"dependencies:\n  lib.org: \"=1.4\"\n  \"<2\":\n    lib.org: \"=1.3.1\"\nbuild:\n  script: [make]\n",
+		"lib.org": libRecipe,
+	}, "app.org")
+	if code != 0 || !strings.Contains(out, `"lib.org" = { version = "1.4"`) {
+		t.Errorf("code=%d err=%q out=\n%s", code, errs, out)
+	}
+}
+
+// backtrackRecipes: the newest app asks for lib =1.4, two.org for lib =1.3.1.
+// The newest app cannot stand beside two.org; app 1.0 asks nothing and can.
+func backtrackRecipes() map[string]string {
+	return map[string]string{
+		"app.org": "versions:\n  - 2.0\n  - 1.0\ndistributable:\n  url: https://x/v{{version}}.tgz\n" +
+			"dependencies:\n  \">=2\":\n    lib.org: \"=1.4\"\nbuild:\n  script: [make]\n",
+		"two.org": appRecipe(`lib.org: "=1.3.1"`, ""),
+		"lib.org": libRecipe,
+	}
+}
+
+// One greedy pass chose app 2.0 and then failed; a dependent's older version is
+// tried before the lock is called unsatisfiable.
+func TestLockBacktracksToAnOlderDependent(t *testing.T) {
+	code, out, errs := lockOnce(t, backtrackRecipes(), "app.org", "two.org")
+	if code != 0 || !strings.Contains(out, `"app.org" = { version = "1.0"`) ||
+		!strings.Contains(out, `"lib.org" = { version = "1.3.1"`) {
+		t.Errorf("code=%d err=%q out=\n%s", code, errs, out)
+	}
+}
+
+// When the search is cut the answer is a refusal that says so, never a pin.
+func TestLockSaysWhenTheSearchWasCut(t *testing.T) {
+	prev := lockSearchBudget
+	lockSearchBudget = 1
+	t.Cleanup(func() { lockSearchBudget = prev })
+	code, _, errs := lockOnce(t, backtrackRecipes(), "app.org", "two.org")
+	if code != 1 || !strings.Contains(errs, "the search was cut after 1 steps") {
+		t.Errorf("code=%d err=%q", code, errs)
+	}
+}
+
+// An unsatisfiable closure names BOTH edges: who asked for what.
+func TestLockNamesBothEdgesOfAConflict(t *testing.T) {
+	code, _, errs := lockOnce(t, map[string]string{
+		"app.org": appRecipe(`lib.org: "=1.3.1"`, ""),
+		"two.org": appRecipe("", `lib.org: "=1.4"`),
+		"lib.org": libRecipe,
+	}, "app.org", "two.org")
+	if code != 1 || !strings.Contains(errs, `"=1.3.1" by app.org 2.0`) ||
+		!strings.Contains(errs, `"=1.4" by two.org 2.0`) {
+		t.Errorf("code=%d err=%q", code, errs)
+	}
+}
+
+// failListing makes lockList fail for the recipe whose versions mention marker,
+// and answer as usual for every other.
+func failListing(t *testing.T, marker string) {
+	t.Helper()
+	prev := lockList
+	lockList = func(spec any) ([]versions.VersionTag, error) {
+		if strings.Contains(fmt.Sprint(spec), marker) {
+			return nil, errors.New("registry down")
+		}
+		return prev(spec)
+	}
+	t.Cleanup(func() { lockList = prev })
+}
+
+// A dependent whose older versions cannot be listed is a refusal naming the
+// conflict, not a pin and not a panic.
+func TestLockRefusesWhenTheOlderDependentsCannotBeListed(t *testing.T) {
+	failListing(t, "2.0")
+	code, _, errs := lockOnce(t, backtrackRecipes(), "app.org", "two.org")
+	if code != 1 || !strings.Contains(errs, "no version satisfies every demand") {
+		t.Errorf("code=%d err=%q", code, errs)
+	}
+}
+
+// Every version of the dependent asks for the unsatisfiable: all are tried, and
+// the conflict is still named.
+func TestLockTriesEveryVersionOfTheDependentBeforeGivingUp(t *testing.T) {
+	r := backtrackRecipes()
+	r["app.org"] = "versions:\n  - 2.0\n  - 1.0\ndistributable:\n  url: https://x/v{{version}}.tgz\n" +
+		"dependencies:\n  lib.org: \"=1.4\"\nbuild:\n  script: [make]\n"
+	code, _, errs := lockOnce(t, r, "app.org", "two.org")
+	if code != 1 || !strings.Contains(errs, `"=1.4" by app.org`) {
+		t.Errorf("code=%d err=%q", code, errs)
+	}
+}
+
+// A project between the failure and the ones that caused it did not speak, so
+// it is not tried again: the search jumps over it.
+func TestLockBackjumpsOverAProjectThatDidNotSpeak(t *testing.T) {
+	code, _, errs := lockOnce(t, map[string]string{
+		"app.org": appRecipe("u.org: \"*\"\n  lib.org: \"=1.3.1\"", ""),
+		"u.org":   appRecipe(`lib.org: "*"`, ""),
+		"two.org": appRecipe(`lib.org: "=1.4"`, ""),
+		"lib.org": libRecipe,
+	}, "app.org", "two.org")
+	if code != 1 || !strings.Contains(errs, `"=1.3.1" by app.org 2.0`) {
+		t.Errorf("code=%d err=%q", code, errs)
+	}
+}
+
+// A project whose versions cannot be read, beside an unrelated conflict, is
+// reported as itself.
+func TestLockReportsAnUnreadableProjectBesideAConflict(t *testing.T) {
+	failListing(t, "9.9")
+	code, _, errs := lockOnce(t, map[string]string{
+		"app.org": appRecipe("x.org: \">=1\"\n  lib.org: \"=1.3.1\"", ""),
+		"x.org":   "versions:\n  - 9.9\ndistributable:\n  url: https://x/v{{version}}.tgz\nbuild:\n  script: [make]\n",
+		"lib.org": libRecipe,
+	}, "app.org", "lib.org@1.4")
+	if code != 1 || !strings.Contains(errs, "x.org (registry down)") || !strings.Contains(errs, "the root constraint") {
+		t.Errorf("code=%d err=%q", code, errs)
+	}
+}
+
+// Build dependencies that depend on each other are ordered once, not looped.
+func TestLockOrdersABuildDependencyCycle(t *testing.T) {
+	code, _, errs := lockOnce(t, map[string]string{
+		"a.org": appRecipe("", `b.org: "*"`),
+		"b.org": appRecipe("", `a.org: "*"`),
+	}, "a.org", "b.org")
+	if code != 0 {
+		t.Errorf("code=%d err=%q", code, errs)
 	}
 }
 
@@ -197,6 +338,11 @@ func TestPinViolations(t *testing.T) {
 	// "cannot compare" must not read as "holds".
 	if got := pinViolations(set, "", p, tgt, []lockedPin{pin("app.org", "2.0"), pin("lib.org", "not-a-version")}); len(got) != 1 {
 		t.Errorf("an unparseable pin was accepted: %v", got)
+	}
+	// The base toolchain is a build dependency of everything: perl ~5.44.
+	if got := pinViolations(set, "", p, tgt, []lockedPin{pin("app.org", "2.0"), pin("lib.org", "1.3.1"), pin("perl.org", "5.40.0")}); len(got) != 2 ||
+		!strings.Contains(got[0], `app.org 2.0: build dependency perl.org "~5.44"`) {
+		t.Errorf("a toolchain demand was not judged: %v", got)
 	}
 	// A dependency the lock did not choose is not judged here.
 	if got := pinViolations(set, "", p, tgt, []lockedPin{pin("app.org", "2.0")}); len(got) != 0 {
