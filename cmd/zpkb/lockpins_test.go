@@ -92,6 +92,23 @@ func TestLockSaysNoListedVersionIsPinned(t *testing.T) {
 	}
 }
 
+// Both sides of the guard, asserted on lockCandidates itself: all unpinned is a
+// conflict and no candidate; one pinned is that candidate and no conflict.
+func TestLockCandidatesConflictIsTheUnpinnedCase(t *testing.T) {
+	spec := []any{"1.5", "1.4", "1.3.1"}
+	pins := []pinEntry{{label: "distributable", sha: map[string]any{"4.5.0": dig, "4.5.1": dig}}}
+	first, more, conflict, err := lockCandidates(spec, pins, lockList, "", []string{">=1<2"})
+	if err != nil || first != nil || more != nil ||
+		conflict != "no pinned version satisfies every demand: >=1<2; sha256 pins only 4.5.0, 4.5.1" {
+		t.Errorf("first=%v more=%v conflict=%q err=%v", first, more != nil, conflict, err)
+	}
+	pins = []pinEntry{{label: "distributable", sha: map[string]any{"1.4": dig}}}
+	first, _, conflict, err = lockCandidates(spec, pins, lockList, "", []string{">=1<2"})
+	if err != nil || conflict != "" || len(first) != 1 || first[0].version != "1.4" {
+		t.Errorf("first=%v conflict=%q err=%v", first, conflict, err)
+	}
+}
+
 func TestNoPinnedVersionWithoutAMap(t *testing.T) {
 	got := noPinnedVersion([]pinEntry{{label: "distributable", sha: "nothex"}}, nil)
 	if !strings.Contains(got, "sha256 pins only no version") {
