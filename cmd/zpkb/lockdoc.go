@@ -218,6 +218,7 @@ func resolveLock(set *logical.Set, overlayDir, pantryDir string, tgt target.Targ
 	}
 	solver := newLockSolver(tgt, order, recipes, rootPins)
 	chosen, why := solver.run()
+	lockObserve(solver)
 	for _, proj := range order {
 		if msg, bad := noRecipe[proj]; bad {
 			unresolved = append(unresolved, msg)

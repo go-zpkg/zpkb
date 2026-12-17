@@ -51,15 +51,24 @@ type lockSolver struct {
 	chosen   map[string]lockCand
 	errs     map[string]error // a project whose versions could not be read at all
 	edgesAt  map[string]map[string][]string
-	steps    int
-	cut      bool
+	// moreErr is a project whose OLDER versions could not be listed when a later
+	// project's failure asked for them: the search stopped there, and run says so.
+	moreErr   map[string]error
+	edgeReads int // how many times a recipe's edges were computed, not cached
+	steps     int
+	cut       bool
 }
+
+// lockObserve is called with the solver once it has run; a test reads its
+// counters (steps, edgeReads) and asks it what a project demanded.
+var lockObserve = func(*lockSolver) {}
 
 func newLockSolver(tgt target.Target, order []string, recipes map[string]*pantry.Recipe, rootPins map[string]string) *lockSolver {
 	s := &lockSolver{
 		tgt: tgt, recipes: recipes, rootPins: rootPins,
 		chosen:  map[string]lockCand{},
 		errs:    map[string]error{},
+		moreErr: map[string]error{},
 		edgesAt: map[string]map[string][]string{},
 	}
 	s.rev = dependentsFirst(tgt, order, recipes)
@@ -119,6 +128,7 @@ func (s *lockSolver) edges(dependent, version string) map[string][]string {
 	if m, ok := s.edgesAt[key]; ok {
 		return m
 	}
+	s.edgeReads++
 	r := s.recipes[dependent]
 	m := map[string][]string{}
 	add := func(dep, c string) {
@@ -172,13 +182,12 @@ func (s *lockSolver) solve(i int) (bool, map[int]bool) {
 	}
 	p := s.rev[i]
 	cs, srcs, _ := s.demandsOn(p, i)
-	first, more, conflict, err := lockCandidates(s.recipes[p].Versions, s.rootPins[p], cs)
+	// A conflict has no candidate (first and more are nil), so the loop below
+	// does not run and the failure is the demands that caused it.
+	first, more, _, err := lockCandidates(s.recipes[p].Versions, s.rootPins[p], cs)
 	if err != nil {
 		s.errs[p] = err
 		return s.solve(i + 1)
-	}
-	if conflict != "" {
-		return false, srcs
 	}
 	conf := maps.Clone(srcs)
 	cands := first
@@ -189,7 +198,12 @@ func (s *lockSolver) solve(i int) (bool, map[int]bool) {
 			}
 			rest, err := more()
 			more = nil
-			if err != nil || len(rest) == 0 {
+			if err != nil {
+				// Said by run, beside the conflict it may have hidden.
+				s.moreErr[p] = err
+				break
+			}
+			if len(rest) == 0 {
 				break
 			}
 			cands = append(cands, rest...)
@@ -200,9 +214,8 @@ func (s *lockSolver) solve(i int) (bool, map[int]bool) {
 			return true, nil
 		}
 		delete(s.chosen, p)
-		if s.cut {
-			return false, nil
-		}
+		// A cut search returns a nil conflict set: none of this project's
+		// versions is to be retried, so the test below returns it upward too.
 		if !cf[i] {
 			return false, cf
 		}
@@ -230,6 +243,9 @@ func (s *lockSolver) run() (map[string]lockCand, map[string]string) {
 	reason := ""
 	if s.cut {
 		reason = fmt.Sprintf(" (the search was cut after %d steps)", lockSearchBudget)
+	}
+	for _, p := range slices.Sorted(maps.Keys(s.moreErr)) {
+		reason += fmt.Sprintf(" (older versions of %s could not be listed: %v)", p, s.moreErr[p])
 	}
 	s.chosen = map[string]lockCand{}
 	clear(s.errs)
