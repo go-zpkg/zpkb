@@ -183,3 +183,13 @@ func TestFromChainResults(t *testing.T) {
 		t.Errorf("dead chain: resp=%v ok=%v err=%v, want ok with an error", resp, ok, err)
 	}
 }
+
+// An unpinned URL has want == "" in pinFor; an empty digest must not match it.
+func TestCheckMirrorBytesUnpinnedEmptyDigestIsRefused(t *testing.T) {
+	const u = "https://ftp.gnu.org/gnu/x/x-2.tar.gz"
+	t.Cleanup(func() { takeViaMirror(u) })
+	markViaMirror(u, "m")
+	if err := checkMirrorBytes(u, ""); !errors.Is(err, ErrMirrorDigestMismatch) {
+		t.Errorf("unpinned mirror bytes with empty digest: err=%v, want ErrMirrorDigestMismatch", err)
+	}
+}
