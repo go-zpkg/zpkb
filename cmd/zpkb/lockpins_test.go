@@ -176,6 +176,24 @@ func TestLockCandidatesRangeRootFallsBackToAPinnedOlderVersion(t *testing.T) {
 	}
 }
 
+// A listing that failed is not a listing: whatever it returned alongside the
+// error must not become a candidate, and the refusal note is empty without one.
+func TestOlderRootCandidateIgnoresAFailedListing(t *testing.T) {
+	pins := []pinEntry{{label: "distributable", sha: map[string]any{"1.4": dig}}}
+	list := func(any) ([]versions.VersionTag, error) {
+		return []versions.VersionTag{{Version: "1.4", Tag: "v1.4"}}, errors.New("upstream gone")
+	}
+	if c, ok := olderRootCandidate(nil, pins, list, ">=1<2", nil); ok {
+		t.Errorf("candidate %v from a failed listing", c)
+	}
+	if got := refusalNote(nil); got != "" {
+		t.Errorf("refusalNote(nil) = %q", got)
+	}
+	if got := noPinnedVersion(pins, nil, nil); strings.Contains(got, "build refuses") {
+		t.Errorf("no refusal, yet %q", got)
+	}
+}
+
 // A pin can be what sends the search back to an older dependent.
 func TestLockBacktracksBecauseAVersionIsUnpinned(t *testing.T) {
 	r := backtrackRecipes()
