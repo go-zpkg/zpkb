@@ -110,9 +110,9 @@ func TestCheckNewestPinnedRefusesWhatItCannotResolve(t *testing.T) {
 func TestCheckNewestPinnedRefusesAConstraintItCannotRead(t *testing.T) {
 	_, err := newestPinGaps(
 		[]any{"1.0.0"},
-		map[string]any{"sha256": dig, "versions": 3},
-		nil)
-	if err == nil || !strings.Contains(err.Error(), "distributable: ") {
+		nil,
+		[]any{map[string]any{"url": "http://x/y.tgz", "sha256": dig, "versions": 3}})
+	if err == nil || !strings.Contains(err.Error(), "sources[0]") {
 		t.Fatalf("err = %v, want one naming the entry", err)
 	}
 }

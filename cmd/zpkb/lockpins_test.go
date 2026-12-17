@@ -33,7 +33,7 @@ func TestLockCandidatesConflictIsTheUnpinnedCase(t *testing.T) {
 	pins := []pinEntry{{label: "distributable", sha: map[string]any{"4.5.0": dig, "4.5.1": dig}}}
 	first, more, conflict, err := lockCandidates(spec, pins, lockList, "", []string{">=1<2"})
 	if err != nil || first != nil || more != nil ||
-		conflict != "no pinned version satisfies every demand: >=1<2; sha256 pins only 4.5.0, 4.5.1" {
+		!strings.HasPrefix(conflict, "no pinned version satisfies every demand: >=1<2; sha256 pins only 4.5.0, 4.5.1 (the build refuses the newest: distributable: sha256 is pinned for 4.5.0, 4.5.1 but not for 1.5") {
 		t.Errorf("first=%v more=%v conflict=%q err=%v", first, more != nil, conflict, err)
 	}
 	pins = []pinEntry{{label: "distributable", sha: map[string]any{"1.4": dig}}}
@@ -112,9 +112,67 @@ func TestLockSaysNoListedVersionIsPinned(t *testing.T) {
 }
 
 func TestNoPinnedVersionWithoutAMap(t *testing.T) {
-	got := noPinnedVersion([]pinEntry{{label: "distributable", sha: "nothex"}}, nil)
+	got := noPinnedVersion([]pinEntry{{label: "distributable", sha: "nothex"}}, nil, nil)
 	if !strings.Contains(got, "sha256 pins only no version") {
 		t.Errorf("got %q", got)
+	}
+}
+
+// go-zpkg/zpkb#626 review, finding 3: the reason the build refuses the newest
+// candidate is part of the conflict, not discarded in favour of "pins only X".
+func TestNoPinnedVersionSurfacesTheRefusal(t *testing.T) {
+	pins := []pinEntry{{label: "sources[0]", sha: map[string]any{"2": dig}, versions: 7}}
+	spec := []any{"2", "1"}
+	_, _, conflict, err := lockCandidates(spec, pins, lockList, "", []string{">=1"})
+	if err != nil || !strings.Contains(conflict, "the build refuses the newest: sources[0]:") {
+		t.Errorf("conflict=%q err=%v", conflict, err)
+	}
+	if got := noPinnedVersion(pins, nil, errors.New("boom")); !strings.Contains(got, "(the build refuses the newest: boom)") {
+		t.Errorf("got %q", got)
+	}
+}
+
+// Finding 1: the builder reads `versions` on a `sources:` entry only
+// (extraSourcesOf); a distributable's `versions` filters nothing there, so it
+// must not excuse a version from the pin check here.
+func TestPinEntriesIgnoreVersionsOnADistributable(t *testing.T) {
+	m := map[string]any{"sha256": map[string]any{"2": dig}, "versions": "<2"}
+	for name, pins := range map[string][]pinEntry{
+		"map":  pinEntries(m, nil),
+		"list": pinEntries([]any{m}, nil),
+	} {
+		if len(pins) != 1 || pins[0].versions != nil {
+			t.Fatalf("%s: pins = %+v; want one entry with no versions", name, pins)
+		}
+		if err := pinRefusal(pins, "3"); err == nil {
+			t.Errorf("%s: 3 is not pinned and the build fetches the distributable for it; pinRefusal said nothing", name)
+		}
+	}
+	src := pinEntries(nil, []any{m})
+	if len(src) != 1 || src[0].versions != "<2" {
+		t.Errorf("a sources entry keeps its versions: %+v", src)
+	}
+}
+
+// Finding 4: a range root resolved to its newest version, which is unpinned,
+// used to be a conflict although an older version in the range is pinned.
+func TestLockCandidatesRangeRootFallsBackToAPinnedOlderVersion(t *testing.T) {
+	pins := []pinEntry{{label: "distributable", sha: map[string]any{"1.4": dig}}}
+	spec := []any{"1.5", "1.4", "1.3.1"}
+	first, _, conflict, err := lockCandidates(spec, pins, lockList, ">=1<2", nil)
+	if err != nil || conflict != "" || len(first) != 1 || first[0].version != "1.4" {
+		t.Errorf("first=%v conflict=%q err=%v", first, conflict, err)
+	}
+	// The demands choose among the root's candidates too.
+	first, _, conflict, err = lockCandidates(spec, pins, lockList, ">=1<2", []string{"<1.5"})
+	if err != nil || conflict != "" || len(first) != 1 || first[0].version != "1.4" {
+		t.Errorf("with a demand: first=%v conflict=%q err=%v", first, conflict, err)
+	}
+	// Nothing in the range is pinned: still a conflict, naming the refusal.
+	pins = []pinEntry{{label: "distributable", sha: map[string]any{"9.9": dig}}}
+	first, _, conflict, err = lockCandidates(spec, pins, lockList, ">=1<2", nil)
+	if err != nil || first != nil || !strings.Contains(conflict, "which the build refuses") {
+		t.Errorf("first=%v conflict=%q err=%v", first, conflict, err)
 	}
 }
 

@@ -66,10 +66,16 @@ func lockCandidates(spec any, pins []pinEntry, list func(any) ([]versions.Versio
 			return nil, nil, "", err
 		}
 		if len(satisfyingAll([]string{v}, cs)) == 0 {
+			if c, ok := olderRootCandidate(spec, pins, list, rootPin, cs); ok {
+				return []lockCand{c}, nil, "", nil
+			}
 			return nil, nil, fmt.Sprintf("the root constraint %q picks %s, which does not satisfy every demand: %s",
 				rootPin, v, strings.Join(cs, " and ")), nil
 		}
 		if perr := pinRefusal(pins, v); perr != nil {
+			if c, ok := olderRootCandidate(spec, pins, list, rootPin, cs); ok {
+				return []lockCand{c}, nil, "", nil
+			}
 			return nil, nil, fmt.Sprintf("the root constraint %q picks %s, which the build refuses: %v", rootPin, v, perr), nil
 		}
 		return []lockCand{{v, tag}}, nil, "", nil
@@ -112,15 +118,44 @@ func lockCandidates(spec any, pins []pinEntry, list func(any) ([]versions.Versio
 	}
 	// Of the versions the demands allow, only those the build accepts.
 	allowed := first[:0:0]
+	var refusal error
 	for _, c := range first {
-		if pinRefusal(pins, c.version) == nil {
+		perr := pinRefusal(pins, c.version)
+		if perr == nil {
 			allowed = append(allowed, c)
+		} else if refusal == nil {
+			refusal = perr
 		}
 	}
 	if len(allowed) == 0 {
-		return nil, nil, noPinnedVersion(pins, cs), nil
+		return nil, nil, noPinnedVersion(pins, cs, refusal), nil
 	}
 	return allowed, nil, "", nil
+}
+
+// olderRootCandidate is the newest version of a range root the demands allow
+// and the build accepts. The root's resolved version is only the NEWEST its
+// constraint allows; a range root ("^1") also allows older ones, and naming a
+// conflict because the newest is not pinned is a false one (go-zpkg/zpkb#626
+// review). An exact root has no older candidate, so the caller names the
+// conflict as before.
+func olderRootCandidate(spec any, pins []pinEntry, list func(any) ([]versions.VersionTag, error), rootPin string, cs []string) (lockCand, bool) {
+	vts, err := list(spec)
+	if err != nil {
+		return lockCand{}, false
+	}
+	all := make([]string, 0, len(vts))
+	tags := make(map[string]string, len(vts))
+	for _, vt := range vts {
+		all = append(all, vt.Version)
+		tags[vt.Version] = vt.Tag
+	}
+	for _, c := range satisfyingAll(all, append([]string{rootPin}, cs...)) {
+		if pinRefusal(pins, c) == nil {
+			return lockCand{c, tags[c]}, true
+		}
+	}
+	return lockCand{}, false
 }
 
 // lockPick chooses the version a project is pinned to given what is demanded of
