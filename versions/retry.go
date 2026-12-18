@@ -65,7 +65,7 @@ func httpDoRetrying(req *http.Request) (*http.Response, error) {
 // host that already spent its retries on a transport failure answers at once
 // with that failure (Skipped), without a dial.
 func httpDoRetryingHost(req *http.Request) (*http.Response, error) {
-	host := req.URL.Host
+	host := httpretry.HostKey(req.URL)
 	if first := httpretry.Hosts.Open(host); first != nil {
 		return nil, &TransientError{Host: host, Skipped: true, Err: first}
 	}
@@ -91,7 +91,7 @@ func httpDoRetryingAttempts(req *http.Request) (*http.Response, error) {
 		wait := httpretry.ResolveBackoff(attempt)
 		if attempt == httpretry.ResolveAttempts-1 || slept+wait > resolveBudget {
 			if err != nil {
-				return resp, &TransientError{Host: req.URL.Host, Attempts: attempt + 1, Err: err}
+				return resp, &TransientError{Host: httpretry.HostKey(req.URL), Attempts: attempt + 1, Err: err}
 			}
 			return resp, nil
 		}

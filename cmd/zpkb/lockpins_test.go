@@ -176,7 +176,6 @@ func TestLockCandidatesRangeRootFallsBackToAPinnedOlderVersion(t *testing.T) {
 	if err != nil || conflict != "" || len(first) != 2 || first[0].version != "1.4" || first[1].version != "1.3.1" {
 		t.Errorf("several pinned: first=%v conflict=%q err=%v", first, conflict, err)
 	}
-	pins = []pinEntry{{label: "distributable", sha: map[string]any{"1.4": dig}}}
 	// Nothing in the range is pinned: still a conflict, naming the refusal.
 	pins = []pinEntry{{label: "distributable", sha: map[string]any{"9.9": dig}}}
 	first, _, conflict, err = lockCandidates(spec, pins, lockList, ">=1<2", nil)

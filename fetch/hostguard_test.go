@@ -1,6 +1,8 @@
 package fetch
 
 import (
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -22,9 +24,12 @@ const (
 // pointed at base ("" leaves the default), everything restored afterwards.
 func guardEnv(t *testing.T, mirror string) *strings.Builder {
 	t.Helper()
-	oldGet, oldEnv, oldLog := httpGet, osGetenv, logw
+	oldGet, oldDo, oldEnv, oldLog := httpGet, httpDo, osGetenv, logw
 	var buf strings.Builder
 	logw = &buf
+	// A mirror must be https, so the test mirrors are TLS servers; trust exactly
+	// the certificates mirrorServer minted, nothing else.
+	httpDo = (&http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: tlsMirrors}}}).Do
 	osGetenv = func(k string) string {
 		if k == httpretry.GNUMirrorEnv {
 			return mirror
@@ -36,7 +41,7 @@ func guardEnv(t *testing.T, mirror string) *strings.Builder {
 	// a test about the unpinned case removes the pin.
 	DeclarePin(gnuTarball, placeholderPin)
 	t.Cleanup(func() {
-		httpGet, osGetenv, logw = oldGet, oldEnv, oldLog
+		httpGet, httpDo, osGetenv, logw = oldGet, oldDo, oldEnv, oldLog
 		httpretry.Hosts.Reset()
 		DeclarePin(gnuTarball, "")
 		takeViaMirror(gnuTarball)
@@ -44,11 +49,33 @@ func guardEnv(t *testing.T, mirror string) *strings.Builder {
 	return &buf
 }
 
+// tlsMirrors holds the certificate of every TLS server a test started.
+var tlsMirrors = x509.NewCertPool()
+
+// tlsServer starts a TLS server whose certificate guardEnv's client trusts.
+func tlsServer(t *testing.T, h http.Handler) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
+	tlsMirrors.AddCert(srv.Certificate())
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// httpPlainServer serves body over plain http: the mirror that must be refused.
+func httpPlainServer(t *testing.T, body string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // mirrorServer serves body for any path and counts its requests.
 func mirrorServer(t *testing.T, body string) (*httptest.Server, *atomic.Int32) {
 	t.Helper()
 	var n atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := tlsServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		n.Add(1)
 		if !strings.HasPrefix(r.URL.Path, "/gnu/") {
 			http.NotFound(w, r)
@@ -56,7 +83,6 @@ func mirrorServer(t *testing.T, body string) (*httptest.Server, *atomic.Int32) {
 		}
 		_, _ = w.Write([]byte(body))
 	}))
-	t.Cleanup(srv.Close)
 	return srv, &n
 }
 
@@ -163,8 +189,7 @@ func TestDownloadNonGNUHostIsNotMirrored(t *testing.T) {
 // TestDownloadMirror404KeepsTheOriginalFailure: a mirror that does not have the
 // file is not a source; the original failure is kept, the 404 logged.
 func TestDownloadMirror404KeepsTheOriginalFailure(t *testing.T) {
-	srv := httptest.NewServer(http.NotFoundHandler())
-	defer srv.Close()
+	srv := tlsServer(t, http.NotFoundHandler())
 	logbuf := guardEnv(t, srv.URL)
 	httpGet = func(string) (*http.Response, error) { return nil, dialTimeout() }
 	_, err := download(gnuTarball)

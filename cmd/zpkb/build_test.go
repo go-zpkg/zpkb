@@ -7,11 +7,13 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/build"
+	"github.com/go-zpkg/zpkb/fetch"
 	"github.com/go-zpkg/zpkb/fixup"
 	"mvdan.cc/sh/v3/interp"
 )
@@ -295,6 +297,20 @@ func TestRealBuildRunner(t *testing.T) {
 		// and bootstrap goes back to asking the weaker one.
 		r.ToolInstallable == nil || r.ZpkxBin == "" || r.BashPath == "" {
 		t.Errorf("realBuildRunner not fully wired: %+v", r)
+	}
+}
+
+// The runner declares each recipe-pinned sha256 to the fetch package, which is
+// what lets a GNU source fall back to a mirror. Unwired, the fallback silently
+// never fires (the fetch side sees no pin and refuses), so the field must be
+// fetch.DeclarePin itself, not merely non-nil.
+func TestRealBuildRunnerDeclaresPinsToFetch(t *testing.T) {
+	r := realBuildRunner("/opt/pkgx/bin/pkgx")
+	if r.DeclarePin == nil {
+		t.Fatal("realBuildRunner leaves DeclarePin unset: a GNU source can never fall back to a mirror")
+	}
+	if got, want := reflect.ValueOf(r.DeclarePin).Pointer(), reflect.ValueOf(fetch.DeclarePin).Pointer(); got != want {
+		t.Errorf("DeclarePin is not fetch.DeclarePin")
 	}
 }
 
