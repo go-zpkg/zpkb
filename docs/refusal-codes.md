@@ -130,6 +130,20 @@ or when the line is missing: the digests may describe other pins.
 Fix: regenerate both with `zpkb lock -sources -o <lock>`. A lock written
 without `-sources` removes the old sidecar.
 
+## GNU-SIG-UNVERIFIED
+
+`zpkb lock -sources` could only read an unpinned GNU source from a mirror
+(ftp.gnu.org did not answer), and the source's GNU detached signature could not
+be verified, so the digest is NOT recorded and the lock is not written. The
+message says why: no `.sig` on the mirror (or one over 8 KiB), an unreadable
+signature, a signing key absent from the committed GNU keyring
+(`fetch/gnu-keyring.gpg`), or a signature that does not verify over the bytes
+received. A plain build never takes this path: it refuses an unpinned GNU URL
+before asking any mirror.
+
+Fix: run `zpkb lock -sources` from a host that reaches ftp.gnu.org, or pin the
+sha256 in the recipe; for an unknown signer, refresh the keyring.
+
 ## LOCK-OVERRIDES-MISMATCH
 
 `zpkb lock --check` exits 2, before it re-resolves anything, when the lock's

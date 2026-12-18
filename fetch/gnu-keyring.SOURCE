@@ -1,0 +1,13 @@
+file:    gnu-keyring.gpg
+url:     https://ftpmirror.gnu.org/gnu/gnu-keyring.gpg
+served:  redirect to https://mirror.cyberbits.eu/gnu/gnu-keyring.gpg (HTTP 200)
+fetched: 2026-12-18
+size:    3894664
+sha256: 4ca09b53f83528ed6b73d2e212f03f659fedc7e16da6369f0ae7b6da5c0acf82
+
+Not verified: the keyring's own detached signature (gnu-keyring.gpg.sig) was not
+checked when this copy was taken. It is the trust root of `zpkb lock -sources`
+discovery through a GNU mirror (gnudiscover.go); refresh it from ftp.gnu.org when
+that host is reachable, and update this file and the sha256 above together.
+go-crypto cannot read the whole file ("Cannot have multiple embedded
+signatures"); readKeyring narrows to the signer's key (keyByFingerprint).

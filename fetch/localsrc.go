@@ -172,9 +172,30 @@ func Download(url string) (path, digest string, err error) {
 // and fill: it is the SAME fetcher a recipe author digests with (digestKept), so
 // a body whose magic bytes are not its archive's (a page served with 200) is
 // refused rather than recorded as the source's truth.
+//
+// It is also the one place an UNPINNED GNU source may be read from a mirror
+// (gnudiscover.go): the bytes are accepted only if their GNU detached signature
+// verifies against the committed GNU keyring, otherwise ErrGNUSigUnverified.
 func DownloadChecked(url string) (path, digest string, err error) {
-	path, digest, _, err = digestKept(url)
-	return path, digest, err
+	end := beginDiscovery(url)
+	path, digest, size, err := digestKept(url)
+	end()
+	if err != nil {
+		return "", "", err
+	}
+	if mirror, viaMirror := takeViaMirror(url); viaMirror {
+		if want, pinned := pinFor(url); pinned {
+			if want != digest {
+				osRemove(path)
+				return "", "", fmt.Errorf("%w: %s read from %s hashes to %s, pinned %s",
+					ErrMirrorDigestMismatch, url, mirror, digest, want)
+			}
+		} else if err := verifyDiscovered(path, digest, size, url); err != nil {
+			osRemove(path)
+			return "", "", err
+		}
+	}
+	return path, digest, nil
 }
 
 // MaxStoredSource bounds one file read from a source store: a store is shared
