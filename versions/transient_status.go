@@ -14,7 +14,7 @@ func transientStatus(rawURL string, status int, plain error) error {
 	}
 	host := rawURL
 	if u, err := url.Parse(rawURL); err == nil && u.Host != "" {
-		host = u.Host
+		host = httpretry.HostKey(u)
 	}
 	return &TransientError{Host: host, Attempts: httpretry.ResolveAttempts, Err: plain}
 }

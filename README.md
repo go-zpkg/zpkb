@@ -1881,6 +1881,16 @@ both in `versions`:
   2026-12-17 outage took both at once. Every mirror has its own breaker entry.
   - `ZPKB_GNU_MIRROR` takes one base URL (it replaces the chain, as before), a
     list separated by commas or spaces (tried in order), or `off`/`none`.
+    Every entry must be `https://`: a plain-`http://` mirror is refused with a
+    line on stderr naming it (a listing has no digest, so a pin cannot protect
+    it, and a network that can rewrite one can rewrite the other). Hosts are
+    compared case-insensitively and without a default port, so `FTP.GNU.ORG`
+    and `ftp.gnu.org:443` are `ftp.gnu.org` (one circuit, one fallback).
+  - A detached **`.sig`** also uses the chain on a transport failure, with no pin
+    needed: the keyring verifies it, so a mirror serving other bytes fails
+    verification. A checksum file (`sha:`) does **not**: it carries no
+    signature, so a mirror would be the sole witness of the digest it is later
+    checked against. It still goes to `ftp.gnu.org` only.
   - A **version listing** always uses the chain.
   - A **source archive** uses it only when it fails at the transport level (a
     timeout, a refusal; never an HTTP 404) **and the recipe pins its `sha256:`**

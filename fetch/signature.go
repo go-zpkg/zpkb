@@ -692,7 +692,7 @@ func keyBody(b []byte) ([]byte, bool) {
 func firstSignature(urls []string) (string, []byte, error) {
 	var missing []string
 	for _, u := range urls {
-		resp, err := httpGet(u)
+		resp, err := getSignature(u)
 		if err != nil {
 			return "", nil, fmt.Errorf("fetch: get signature %s: %w", u, err)
 		}

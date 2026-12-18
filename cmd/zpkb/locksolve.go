@@ -295,7 +295,15 @@ func (s *lockSolver) run() (map[string]lockCand, map[string]string) {
 		case err != nil:
 			why[p] = err.Error()
 		case conflict != "":
-			why[p] = fmt.Sprintf("%s: asked %s%s", conflict, strings.Join(from, ", "), reason)
+			// No dependent asked for anything: say nothing of who asked, rather
+			// than leave "asked " dangling before the reason.
+			asked := ""
+			if len(from) > 0 {
+				asked = ": asked " + strings.Join(from, ", ")
+			} else if reason != "" {
+				asked = ":"
+			}
+			why[p] = conflict + asked + reason
 		default:
 			s.chosen[p] = first[0]
 		}

@@ -41,6 +41,11 @@ func withGNUMirror(req *http.Request, resp *http.Response, err error) (*http.Res
 	// The chain, in order: the first mirror that answers 200 wins. Each has its
 	// own breaker entry (httpDoRetryingHost keys on the request's host), so a
 	// mirror that timed out once is skipped at once by every later listing.
+	if httpretry.IsGNURequest(req) {
+		for _, r := range httpretry.GNUMirrorRefusals(osGetenv) {
+			fmt.Fprintf(logw, "versions: %s\n", r)
+		}
+	}
 	for _, m := range httpretry.GNUMirrorRequests(req, osGetenv) {
 		mresp, merr := httpDoRetryingHost(m)
 		if merr != nil {

@@ -1,6 +1,7 @@
 package httpretry
 
 import (
+	"fmt"
 	"net/http"
 	"net/url"
 	"strings"
@@ -121,7 +122,42 @@ func GNUMirrorBase(getenv func(string) string) string {
 // IsGNURequest reports whether req is for https://ftp.gnu.org/gnu/...: the only
 // requests that have mirrors.
 func IsGNURequest(req *http.Request) bool {
-	return req.URL.Host == GNUHost && strings.HasPrefix(req.URL.Path, "/gnu/")
+	return NormHost(req.URL) == GNUHost && strings.HasPrefix(req.URL.Path, "/gnu/")
+}
+
+// NormHost is the host of u as a comparison key: the name without a port,
+// lowercased, so "FTP.GNU.ORG" and "ftp.gnu.org:443" are the same host.
+func NormHost(u *url.URL) string {
+	return strings.ToLower(u.Hostname())
+}
+
+// HostKey is the breaker key of u: NormHost, plus ":port" unless the port is
+// empty or the scheme's default. Two spellings of one endpoint share a circuit
+// ("FTP.GNU.ORG", "ftp.gnu.org:443"); two ports of one machine do not.
+func HostKey(u *url.URL) string {
+	h, p := NormHost(u), u.Port()
+	if p == "" || (p == "443" && u.Scheme == "https") || (p == "80" && u.Scheme == "http") {
+		return h
+	}
+	return h + ":" + p
+}
+
+// GNUMirrorRefusals names, one message per entry, each configured mirror that
+// is refused: a mirror must be https, because a plain-http listing has no
+// integrity check at all and a source's digest would be the only defence.
+func GNUMirrorRefusals(getenv func(string) string) []string {
+	var out []string
+	for _, base := range GNUMirrorBases(getenv) {
+		mu, err := url.Parse(base)
+		if err != nil || mu.Host == "" {
+			out = append(out, fmt.Sprintf("%s: %q is not an absolute URL; ignored", GNUMirrorEnv, base))
+			continue
+		}
+		if !strings.EqualFold(mu.Scheme, "https") {
+			out = append(out, fmt.Sprintf("%s: %q refused: a GNU mirror must be https:// (a plain-http listing cannot be verified)", GNUMirrorEnv, base))
+		}
+	}
+	return out
 }
 
 // GNUMirrorRequests rewrites a request for https://ftp.gnu.org/gnu/... onto each
@@ -135,7 +171,7 @@ func GNUMirrorRequests(req *http.Request, getenv func(string) string) []*http.Re
 	var out []*http.Request
 	for _, base := range GNUMirrorBases(getenv) {
 		mu, err := url.Parse(base)
-		if err != nil || mu.Host == "" || mu.Host == GNUHost {
+		if err != nil || mu.Host == "" || NormHost(mu) == GNUHost || !strings.EqualFold(mu.Scheme, "https") {
 			continue
 		}
 		m := req.Clone(req.Context())

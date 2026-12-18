@@ -3,6 +3,8 @@ package versions
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"net"
 	"net/http"
@@ -128,6 +130,23 @@ func asTransient(err error, te **TransientError) bool {
 	return false
 }
 
+// tlsMirrors holds the certificate of every TLS mirror a test started: a GNU
+// mirror must be https, so the test mirrors are TLS servers and tlsDo trusts
+// exactly those certificates.
+var tlsMirrors = x509.NewCertPool()
+
+func tlsDo(req *http.Request) (*http.Response, error) {
+	return (&http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: tlsMirrors}}}).Do(req)
+}
+
+func tlsMirror(t *testing.T, h http.HandlerFunc) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewTLSServer(h)
+	tlsMirrors.AddCert(srv.Certificate())
+	t.Cleanup(srv.Close)
+	return srv
+}
+
 // gnuFixture routes ftp.gnu.org to a timeout and everything else to the real
 // network (the mirror is a local httptest server).
 func gnuFixture(t *testing.T, mirrorURL string) *int32 {
@@ -138,7 +157,7 @@ func gnuFixture(t *testing.T, mirrorURL string) *int32 {
 			atomic.AddInt32(&gnuDials, 1)
 			return nil, &net.OpError{Op: "dial", Err: timeoutErr{}}
 		}
-		return http.DefaultClient.Do(req)
+		return tlsDo(req)
 	}
 	osGetenv = func(k string) string {
 		if k == GNUMirrorEnv {
@@ -153,11 +172,10 @@ func gnuFixture(t *testing.T, mirrorURL string) *int32 {
 func TestGNUListingFallsBackToTheMirrorAndLogsIt(t *testing.T) {
 	logbuf := breakerEnv(t)
 	var path atomic.Value
-	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mirror := tlsMirror(t, func(w http.ResponseWriter, r *http.Request) {
 		path.Store(r.URL.Path)
 		_, _ = w.Write([]byte("m4-1.4.19.tar.xz"))
-	}))
-	defer mirror.Close()
+	})
 	gnuFixture(t, mirror.URL)
 
 	body, err := httpGet("https://ftp.gnu.org/gnu/m4/")
@@ -176,10 +194,9 @@ func TestGNUListingFallsBackToTheMirrorAndLogsIt(t *testing.T) {
 // to ftp.gnu.org at all.
 func TestGNUMirrorSkipsTheBrokenHostOnLaterLookups(t *testing.T) {
 	breakerEnv(t)
-	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mirror := tlsMirror(t, func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte("ok"))
-	}))
-	defer mirror.Close()
+	})
 	dials := gnuFixture(t, mirror.URL)
 
 	if _, err := httpGet("https://ftp.gnu.org/gnu/m4/"); err != nil {
@@ -204,11 +221,10 @@ func TestGNUMirrorSkipsTheBrokenHostOnLaterLookups(t *testing.T) {
 func TestGNUMirrorScopeOffAndFailure(t *testing.T) {
 	logbuf := breakerEnv(t)
 	hit := int32(0)
-	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mirror := tlsMirror(t, func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hit, 1)
 		_, _ = w.Write([]byte("ok"))
-	}))
-	defer mirror.Close()
+	})
 
 	gnuFixture(t, mirror.URL)
 	if _, err := httpGet("https://ftp.gnu.org/other/x/"); !IsTransient(err) {
@@ -223,7 +239,7 @@ func TestGNUMirrorScopeOffAndFailure(t *testing.T) {
 		t.Errorf("mirror was asked %d times, want 0", hit)
 	}
 	resetHostBreaker()
-	gnuFixture(t, "http://"+deadAddr(t))
+	gnuFixture(t, "https://"+deadAddr(t))
 	_, err := httpGet("https://ftp.gnu.org/gnu/m4/")
 	if !IsTransient(err) || !strings.Contains(err.Error(), "ftp.gnu.org") {
 		t.Errorf("dead mirror: err=%v, want the ftp.gnu.org failure", err)
@@ -239,11 +255,10 @@ func TestGNUMirrorScopeOffAndFailure(t *testing.T) {
 func TestGNUMirrorIsAskedOnlyWhenItCanHelp(t *testing.T) {
 	logbuf := breakerEnv(t)
 	hit := int32(0)
-	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	mirror := tlsMirror(t, func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hit, 1)
 		w.WriteHeader(http.StatusServiceUnavailable)
-	}))
-	defer mirror.Close()
+	})
 	setMirror := func(m string) {
 		osGetenv = func(k string) string {
 			if k == GNUMirrorEnv {
@@ -297,7 +312,7 @@ func TestGNUMirrorIsAskedOnlyWhenItCanHelp(t *testing.T) {
 		if r.URL.Host == gnuHost {
 			return nil, &net.OpError{Op: "dial", Err: timeoutErr{}}
 		}
-		return http.DefaultClient.Do(r)
+		return tlsDo(r)
 	}
 	logbuf.Reset()
 	_, err := httpDoRetrying(req())

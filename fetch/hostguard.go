@@ -41,7 +41,7 @@ func httpGetGuarded(url string, offset int64) (*http.Response, error) {
 	if offset > 0 {
 		req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 	}
-	host := req.URL.Host
+	host := httpretry.HostKey(req.URL)
 	if first := httpretry.Hosts.Open(host); first != nil {
 		if mresp, ok, merr := fromChain(url, req, first); ok {
 			return mresp, merr
@@ -64,6 +64,11 @@ func httpGetGuarded(url string, offset int64) (*http.Response, error) {
 // GNU URL, the chain is off, or no pin), so the caller keeps its own failure.
 // Every mirror has its own breaker entry; the first answer wins.
 func fromChain(url string, req *http.Request, cause error) (resp *http.Response, ok bool, err error) {
+	if httpretry.IsGNURequest(req) {
+		for _, r := range httpretry.GNUMirrorRefusals(osGetenv) {
+			fmt.Fprintf(logw, "fetch: %s\n", r)
+		}
+	}
 	reqs := httpretry.GNUMirrorRequests(req, osGetenv)
 	if len(reqs) == 0 {
 		return nil, false, nil
@@ -76,12 +81,34 @@ func fromChain(url string, req *http.Request, cause error) (resp *http.Response,
 	for _, m := range reqs {
 		mresp, merr := fromMirror(m, cause)
 		if merr == nil {
-			markViaMirror(url, m.URL.Host)
+			markViaMirror(url, httpretry.HostKey(m.URL))
 			return mresp, true, nil
 		}
 		last = merr
 	}
 	return nil, true, last
+}
+
+// getSignature is httpGet for a detached signature. Unlike a source archive it
+// needs no recipe pin to be read from a GNU mirror: the signature is verified
+// against the keyring the caller supplied, so a mirror serving other bytes
+// fails verification rather than being trusted. Only a transport failure of
+// ftp.gnu.org (never an HTTP status) sends it to the chain.
+func getSignature(u string) (*http.Response, error) {
+	resp, err := httpGet(u)
+	if err == nil || !httpretry.Transient(err, 0) {
+		return resp, err
+	}
+	req, rerr := http.NewRequest(http.MethodGet, u, nil)
+	if rerr != nil {
+		return resp, err
+	}
+	for _, m := range httpretry.GNUMirrorRequests(req, osGetenv) {
+		if mresp, merr := fromMirror(m, err); merr == nil {
+			return mresp, nil
+		}
+	}
+	return resp, err
 }
 
 // hostOf is the host of a download URL, "" when it does not parse.
@@ -90,7 +117,7 @@ func hostOf(rawURL string) string {
 	if err != nil {
 		return ""
 	}
-	return u.Host
+	return httpretry.HostKey(u)
 }
 
 // skipped is the failure of a request not made because the host's circuit is
@@ -102,7 +129,7 @@ func skipped(host string, first error) error {
 
 // fromMirror asks the mirror; cause is why the original host is not asked.
 func fromMirror(m *http.Request, cause error) (*http.Response, error) {
-	mhost := m.URL.Host
+	mhost := httpretry.HostKey(m.URL)
 	if first := httpretry.Hosts.Open(mhost); first != nil {
 		return nil, skipped(mhost, first)
 	}
