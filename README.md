@@ -854,6 +854,17 @@ the factory never downloads: a source absent from the store is refused before
 any build (`OFFLINE-SOURCE-MISSING`). Online, the store is only an accelerator
 and its bytes are still checked.
 
+`--to oci://…` makes the same command a read-through cache: every source it had
+to download is pushed to the registry as one blob tagged `sha256-<hex>` (the
+`sources` repository of the given project), so the next run, on another machine,
+reads it with `--from` instead of the upstream. Only digest-pinned bytes are
+pushed, and the pusher re-hashes them first, so a mismatch is refused and nothing
+is pushed. The push is create-only: a digest already present is skipped and no
+`url-<hash>` pin is written, which suits a registry that lets anonymous users
+create but never update (go-zpkg/packages seeds to `…/seed-sources`). A registry
+that is unreachable never fails the run: the first transport error disables that
+side for the rest of the run, with a `WARNING` on stderr, and the upstream is used.
+
 ### `zpkb lock --check` — a lock nobody reads is a wish too
 
 Cargo's `--locked` and npm's `ci` exist because a lock nobody verifies is a
