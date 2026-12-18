@@ -15,6 +15,7 @@
 package versions
 
 import (
+	"github.com/go-zpkg/zpkb/httpretry"
 	"github.com/go-zpkg/zpkb/useragent"
 
 	"encoding/json"
@@ -141,7 +142,7 @@ var (
 		return httpDoRetrying(req)
 	}
 	ioReadAll = io.ReadAll
-	httpDo    = http.DefaultClient.Do
+	httpDo    = httpretry.Client.Do
 	osGetenv  = os.Getenv
 )
 

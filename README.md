@@ -1885,7 +1885,13 @@ both in `versions`:
     line on stderr naming it (a listing has no digest, so a pin cannot protect
     it, and a network that can rewrite one can rewrite the other). Hosts are
     compared case-insensitively and without a default port, so `FTP.GNU.ORG`
-    and `ftp.gnu.org:443` are `ftp.gnu.org` (one circuit, one fallback).
+    and `ftp.gnu.org:443` are `ftp.gnu.org` (one circuit, one fallback). The
+    refusal is logged once per entry per run, not on every fallback.
+  - A **redirect from `https://` to a non-https URL is refused** on every
+    download and version listing, wherever the first URL came from:
+    `ftpmirror.gnu.org` answers with a 302 to a third-party mirror, and Go
+    would otherwise follow it to plain `http://` without a word. An
+    `http://` to `http://` chain (a recipe that never used https) is unchanged.
   - A detached **`.sig`** also uses the chain on a transport failure, with no pin
     needed: the keyring verifies it, so a mirror serving other bytes fails
     verification. A checksum file (`sha:`) does **not**: it carries no

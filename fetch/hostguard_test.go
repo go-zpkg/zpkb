@@ -37,6 +37,7 @@ func guardEnv(t *testing.T, mirror string) *strings.Builder {
 		return ""
 	}
 	httpretry.Hosts.Reset()
+	httpretry.ForgetGNUMirrorRefusals()
 	// gnuTarball is pinned by default (a mirror may serve only a pinned source);
 	// a test about the unpinned case removes the pin.
 	DeclarePin(gnuTarball, placeholderPin)

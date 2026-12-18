@@ -26,6 +26,7 @@ func breakerEnv(t *testing.T) *bytes.Buffer {
 	var buf bytes.Buffer
 	logw = &buf
 	resetHostBreaker()
+	httpretry.ForgetGNUMirrorRefusals()
 	t.Cleanup(func() {
 		sleepFn, httpDo, logw, osGetenv = oldSleep, oldDo, oldLog, oldEnv
 		resetHostBreaker()
