@@ -9,6 +9,7 @@ import (
 
 	gogit "github.com/go-git/go-git/v5"
 
+	"github.com/go-zpkg/zpkb/httpretry"
 	"github.com/go-zpkg/zpkb/useragent"
 )
 
@@ -75,5 +76,5 @@ func doWithAgent(req *http.Request) (*http.Response, error) {
 	if req.Header.Get("User-Agent") == "" {
 		req.Header.Set("User-Agent", useragent.String)
 	}
-	return http.DefaultClient.Do(req)
+	return httpretry.Client.Do(req)
 }

@@ -65,7 +65,7 @@ func httpGetGuarded(url string, offset int64) (*http.Response, error) {
 // Every mirror has its own breaker entry; the first answer wins.
 func fromChain(url string, req *http.Request, cause error) (resp *http.Response, ok bool, err error) {
 	if httpretry.IsGNURequest(req) {
-		for _, r := range httpretry.GNUMirrorRefusals(osGetenv) {
+		for _, r := range httpretry.NewGNUMirrorRefusals(osGetenv) {
 			fmt.Fprintf(logw, "fetch: %s\n", r)
 		}
 	}

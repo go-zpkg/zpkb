@@ -9,6 +9,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"github.com/go-zpkg/zpkb/httpretry"
 )
 
 var errBoom = errors.New("boom")
@@ -740,7 +742,7 @@ func TestGhListReleasesSeam(t *testing.T) {
 		http.Error(w, "nope", http.StatusForbidden)
 	}))
 	defer bad.Close()
-	httpDo = http.DefaultClient.Do
+	httpDo = httpretry.Client.Do
 	if _, err := ghListReleases(bad.URL); err == nil {
 		t.Error("403: want error")
 	}
