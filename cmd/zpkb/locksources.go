@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -105,7 +106,9 @@ func lockSources(set *logical.Set, overlayDir, pantryDir, osn, arch string, pins
 				case err == nil:
 					lk.Sources = append(lk.Sources, sourcelock.Source{Project: p.Project, SHA256: d, URL: u.URL})
 					mirrorDone = mirrorDone || u.Mirror
-				case u.Mirror:
+				case u.Mirror && !errors.Is(err, fetch.ErrGNUSigUnverified) && !errors.Is(err, fetch.ErrGNUSignerUnpinned):
+					// A refusal of the SOURCE's authenticity is not an outage: the next
+					// mirror must not be tried in its place.
 					mirrorErr = err
 				default:
 					return lk, fmt.Errorf("sources: %s@%s: %s: %w", p.Project, p.Version, u.URL, err)

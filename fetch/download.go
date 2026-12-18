@@ -97,9 +97,15 @@ func download(url string) (string, error) {
 			want = got + resp.ContentLength
 		}
 
-		n, copyErr := ioCopyBody(f, resp.Body)
+		n, copyErr := ioCopyBody(f, discoveryBounded(url, resp.Body))
 		resp.Body.Close()
 		got += n
+		if discoveryTooBig(url, got) {
+			f.Close()
+			osRemove(path)
+			return "", gnuSigRefusal(url, fmt.Sprintf("it is larger than the %d bytes a discovered source may have", MaxDiscoveredSource),
+				"Pin the sha256 in the recipe instead, which has no such bound")
+		}
 		if copyErr == nil && (want == 0 || got >= want) {
 			// The transfer completed — but a mirror answering 200 with a page
 			// instead of the archive completes too. pcre.org 8.45 failed a whole

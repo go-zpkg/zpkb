@@ -73,7 +73,7 @@ func fromChain(url string, req *http.Request, cause error) (resp *http.Response,
 	if len(reqs) == 0 {
 		return nil, false, nil
 	}
-	if _, pinned := pinFor(url); !pinned {
+	if _, pinned := pinFor(url); !pinned && !isDiscovering(url) {
 		fmt.Fprintf(logw, "fetch: %s unreachable (%v); no sha256 is pinned for %s, so it is not read from a GNU mirror\n", httpretry.GNUHost, cause, url)
 		return nil, false, nil
 	}

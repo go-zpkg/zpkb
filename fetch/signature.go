@@ -209,12 +209,19 @@ func digestVerified(url string, sigURLs []string, keyring []byte, wantFPR, cover
 		return SourcePin{}, err
 	}
 	defer osRemove(path)
-
 	sigURL, sig, err := firstSignature(sigURLs)
 	if err != nil {
 		return SourcePin{}, err
 	}
+	return verifyKept(path, digest, size, url, sigURL, sig, keys, scanned, wantFPR, covers)
+}
 
+// verifyKept judges the detached signature sig over the file at path, whose
+// digest and size the caller already holds. It is the second half of
+// digestVerified, split off so the GNU mirror discovery (gnudiscover.go)
+// verifies the very bytes it downloaded instead of fetching them twice.
+func verifyKept(path, digest string, size int64, url, sigURL string, sig []byte, keys openpgp.EntityList,
+	scanned int, wantFPR, covers string) (SourcePin, error) {
 	f, err := osOpenFetched(path)
 	if err != nil {
 		return SourcePin{}, fmt.Errorf("fetch: %s: %w", url, err)
@@ -690,6 +697,13 @@ func keyBody(b []byte) ([]byte, bool) {
 // because a 503 on the first candidate must not be reported as "the project
 // publishes no signature".
 func firstSignature(urls []string) (string, []byte, error) {
+	return firstSignatureMax(urls, maxSigBody)
+}
+
+// firstSignatureMax is firstSignature with the size bound a caller chooses. A
+// body longer than max is a refusal, not a truncation: a cut signature would
+// read as "bad signature" and hide that the host sent something that is not one.
+func firstSignatureMax(urls []string, max int64) (string, []byte, error) {
 	var missing []string
 	for _, u := range urls {
 		resp, err := getSignature(u)
@@ -705,10 +719,14 @@ func firstSignature(urls []string) (string, []byte, error) {
 			resp.Body.Close()
 			return "", nil, fmt.Errorf("fetch: get signature %s: %s", u, resp.Status)
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, maxSigBody))
+		body, err := io.ReadAll(io.LimitReader(resp.Body, max+1))
 		resp.Body.Close()
 		if err != nil {
 			return "", nil, fmt.Errorf("fetch: read signature %s: %w", u, err)
+		}
+		if int64(len(body)) > max {
+			return "", nil, fmt.Errorf("fetch: signature %s is longer than %d bytes, so it is not "+
+				"a detached signature", u, max)
 		}
 		if len(body) == 0 {
 			return "", nil, fmt.Errorf("fetch: signature %s is empty", u)

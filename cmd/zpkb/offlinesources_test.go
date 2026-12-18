@@ -66,6 +66,27 @@ func pin(project string) lockedPin {
 
 func hexN(c string) string { return strings.Repeat(c, 64) }
 
+// A mirror whose source fails authentication is a refusal, not an outage: the
+// next mirror is NOT tried in its place, so a hostile first mirror cannot make
+// lock fall through to whatever answers next.
+func TestLockSourcesStopsOnAnAuthenticityRefusal(t *testing.T) {
+	for _, refusal := range []error{fetch.ErrGNUSigUnverified, fetch.ErrGNUSignerUnpinned} {
+		stubRecipes(t, map[string]*pantry.Recipe{
+			"a.org": {Distributable: []any{"https://up/m.tgz", "https://mirror/m.tgz"}}})
+		prev := sourceDownload
+		var calls []string
+		sourceDownload = func(url string) (string, string, error) {
+			calls = append(calls, url)
+			return "", "", fmt.Errorf("refused: %w", refusal)
+		}
+		_, err := lockSources(nil, "", "", "linux", "x86-64", []lockedPin{pin("a.org")})
+		sourceDownload = prev
+		if !errors.Is(err, refusal) || len(calls) != 1 {
+			t.Errorf("%v: err = %v, calls = %v; want the refusal after ONE download", refusal, err, calls)
+		}
+	}
+}
+
 func TestLockSources(t *testing.T) {
 	body := map[string][]byte{
 		"https://x/a.tgz": []byte("a"), "https://up/m.tgz": []byte("m"), "https://mirror/m.tgz": []byte("m2"),

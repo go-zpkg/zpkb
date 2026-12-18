@@ -15,7 +15,9 @@ const maxTrackedBytes = 2 << 20 // 2 MiB
 // allowedLarge names tracked files that may exceed the limit on purpose.
 // Empty today; a line added here should say WHY in its value rather than just
 // silence the gate.
-var allowedLarge = map[string]string{}
+var allowedLarge = map[string]string{
+	"fetch/gnu-keyring.gpg": "the GNU keyring (public OpenPGP keys, not a build artefact), embedded as the trust root of signed mirror discovery; provenance and sha256 in fetch/gnu-keyring.SOURCE",
+}
 
 // ⛔⛔ A 19 MB COMPILED BINARY SAT IN HEAD FOR THREE MONTHS. `bk` — this
 // command's old name — was committed by #9 in August 2026, never touched
