@@ -111,6 +111,11 @@ func storeReader(base string, stderr io.Writer) func(string) (string, error) {
 		switch {
 		case errors.Is(err, artifact.ErrSourceAbsent):
 			return "", nil
+		case isMirrorDigestMismatch(err):
+			// A poisoned or corrupt tag: the registry ANSWERED, with other bytes
+			// than its address says. That is a refusal, not an outage, and it must
+			// not fall back to the upstream quietly.
+			return "", fmt.Errorf("%w: the source store answered %s with other bytes (a poisoned or corrupt tag sha256-%s; never substituted; delete that tag from the store's sources repository, or run without --source-mirror): %v", fetch.ErrSourceDigestMismatch, sha, sha, err)
 		case err != nil:
 			down = true
 			fmt.Fprintf(stderr, "source store: UNREACHABLE reading %s: %v (downloading from upstream; the store is skipped for the rest of this run)\n", sha, err)

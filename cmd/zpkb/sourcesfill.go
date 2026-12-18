@@ -163,7 +163,7 @@ func fillOneTo(dir, sha, url, from, to string, st *mirrorHealth, stderr io.Write
 			return storeSource(dir, sha, bytes.NewReader(data))
 		case errors.Is(err, artifact.ErrSourceAbsent):
 			// Not mirrored: the upstream is next, and `to` is filled after it.
-		case strings.Contains(err.Error(), "mirror returned bytes hashing to"):
+		case isMirrorDigestMismatch(err):
 			// A mirror that serves other bytes than its address says is
 			// tampered or corrupt: that is a refusal, not a reason to quietly
 			// ask the upstream instead.
@@ -188,6 +188,14 @@ func fillOneTo(dir, sha, url, from, to string, st *mirrorHealth, stderr io.Write
 		fillMirror(to, sha, path, st, stderr)
 	}
 	return nil
+}
+
+// isMirrorDigestMismatch reports whether err is artifact.PullSource's refusal of
+// bytes that do not hash to the address asked (source.go: "mirror returned
+// bytes hashing to"). artifact has no sentinel for it, so the text is the
+// contract; the test that drives the real puller breaks if it changes.
+func isMirrorDigestMismatch(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "mirror returned bytes hashing to")
 }
 
 // overStoreBound reports whether the stat'd file is larger than what PullSource
@@ -255,5 +263,12 @@ var sourcePusher = func(mirror, sha string, data []byte) error {
 		return nil
 	}
 	_, err = c.PushSource(sourceMirrorProject, data, "")
+	if err != nil {
+		// A concurrent run created the tag between HEAD and push: the store
+		// holds it, which is what was asked.
+		if have, herr := c.HasSource(sourceMirrorProject, sha); herr == nil && have {
+			return nil
+		}
+	}
 	return err
 }
