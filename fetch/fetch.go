@@ -210,7 +210,7 @@ func storeToTemp(url string) (path, digest string, handled bool, err error) {
 	}
 	if got != want {
 		osRemove(p)
-		return "", "", false, fmt.Errorf("%w: the source store answered %s with bytes hashing to %s, pinned %s", ErrSourceDigestMismatch, url, got, want)
+		return "", "", false, fmt.Errorf("%w: the source store answered %s with bytes hashing to %s, pinned %s: its tag sha256-%s holds other bytes (a poisoned or corrupt tag). Never substituted; to go on, delete that tag from the store's sources repository, or run without --source-mirror", ErrSourceDigestMismatch, url, got, want, want)
 	}
 	return p, got, true, nil
 }

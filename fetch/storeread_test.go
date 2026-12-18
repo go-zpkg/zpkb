@@ -99,6 +99,10 @@ func TestStoreWrongBytesAreRefusedNotReplaced(t *testing.T) {
 	if upstream.Load() != 0 {
 		t.Errorf("upstream contacted %d times after a store mismatch: a silent re-download", upstream.Load())
 	}
+	// The failure names the poisoned tag and the way out.
+	if !strings.Contains(err.Error(), " its tag sha256-") || !strings.Contains(err.Error(), "delete that tag") {
+		t.Errorf("the refusal does not name the tag and the recovery: %v", err)
+	}
 }
 
 // A store that fails is the implementation's to report: fetch takes the error

@@ -289,7 +289,7 @@ func TestSourcePusherEarlyFailuresPushNothing(t *testing.T) {
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
-				t.Errorf("a bad ref panicked instead of returning an error: %v", r)
+				t.Errorf("a bad ref crashed the pusher instead of returning an error: %v", r)
 			}
 		}()
 		if err := sourcePusher("https://not-oci/x", sha, data); err == nil || !strings.Contains(err.Error(), "oci") {

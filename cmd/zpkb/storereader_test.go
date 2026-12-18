@@ -90,7 +90,16 @@ func TestStoreReaderLocalFailures(t *testing.T) {
 	} {
 		createStoreTemp = c.mk
 		var log bytes.Buffer
-		p, err := storeReader("oci://http://x.invalid/s", &log)("aa")
+		var p string
+		var err error
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("%s: the reader crashed instead of returning an error: %v", c.name, r)
+				}
+			}()
+			p, err = storeReader("oci://http://x.invalid/s", &log)("aa")
+		}()
 		if err == nil || p != "" || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%s: path %q err %v, want an error containing %q", c.name, p, err, c.want)
 		}
