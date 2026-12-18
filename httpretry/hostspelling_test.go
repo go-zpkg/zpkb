@@ -33,6 +33,19 @@ func TestIsGNURequestMatchesTheHostNotItsSpelling(t *testing.T) {
 	}
 }
 
+// A request that failed to build (nil, or without a URL) has no mirrors.
+func TestIsGNURequestOfNoRequestIsFalse(t *testing.T) {
+	if IsGNURequest(nil) {
+		t.Error("nil request taken for a GNU request")
+	}
+	if IsGNURequest(&http.Request{}) {
+		t.Error("request without a URL taken for a GNU request")
+	}
+	if got := GNUMirrorRequests(nil, func(string) string { return "" }); got != nil {
+		t.Errorf("mirrors for a nil request: %v", got)
+	}
+}
+
 func TestGNUMirrorChainSkipsFTPGNUOrgInAnySpelling(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "https://ftp.gnu.org/gnu/bison/", nil)
 	ms := GNUMirrorRequests(r, env("https://ftp.gnu.org:443,https://FTP.GNU.ORG/,https://a.example"))

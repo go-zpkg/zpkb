@@ -46,6 +46,22 @@ func TestSignature404IsNotAnOutage(t *testing.T) {
 	}
 }
 
+// A signature URL that does not parse cannot be asked of a mirror: the caller
+// keeps the failure it had, and nothing panics on the missing request.
+func TestSignatureUnparsableURLKeepsItsFailure(t *testing.T) {
+	srv, hits := mirrorServer(t, "SIG-BYTES")
+	guardEnv(t, srv.URL)
+	want := dialTimeout()
+	httpGet = func(string) (*http.Response, error) { return nil, want }
+	resp, err := getSignature("http://[::1")
+	if resp != nil || err != want {
+		t.Errorf("resp=%v err=%v, want the original failure", resp, err)
+	}
+	if hits.Load() != 0 {
+		t.Errorf("mirror asked %d times for an unparsable URL", hits.Load())
+	}
+}
+
 // Off means off, and a host that is not ftp.gnu.org is never sent to a GNU mirror.
 func TestSignatureChainOffAndForeignHosts(t *testing.T) {
 	srv, hits := mirrorServer(t, "SIG-BYTES")

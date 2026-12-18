@@ -122,7 +122,8 @@ func GNUMirrorBase(getenv func(string) string) string {
 // IsGNURequest reports whether req is for https://ftp.gnu.org/gnu/...: the only
 // requests that have mirrors.
 func IsGNURequest(req *http.Request) bool {
-	return NormHost(req.URL) == GNUHost && strings.HasPrefix(req.URL.Path, "/gnu/")
+	// A request that failed to build has no URL; it has no mirrors either.
+	return req != nil && req.URL != nil && NormHost(req.URL) == GNUHost && strings.HasPrefix(req.URL.Path, "/gnu/")
 }
 
 // NormHost is the host of u as a comparison key: the name without a port,

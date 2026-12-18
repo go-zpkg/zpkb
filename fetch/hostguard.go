@@ -99,10 +99,8 @@ func getSignature(u string) (*http.Response, error) {
 	if err == nil || !httpretry.Transient(err, 0) {
 		return resp, err
 	}
-	req, rerr := http.NewRequest(http.MethodGet, u, nil)
-	if rerr != nil {
-		return resp, err
-	}
+	// A URL that does not parse gives a nil request, which has no mirrors.
+	req, _ := http.NewRequest(http.MethodGet, u, nil)
 	for _, m := range httpretry.GNUMirrorRequests(req, osGetenv) {
 		if mresp, merr := fromMirror(m, err); merr == nil {
 			return mresp, nil
