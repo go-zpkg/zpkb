@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-zpkg/artifact"
 	"github.com/go-zpkg/zpkb/fetch"
@@ -170,19 +171,36 @@ func TestSourcesStoreUnreachableDoesNotFail(t *testing.T) {
 // An archive over the bound PullSource would refuse is not pushed (it could
 // never be read back), and the run still succeeds.
 func TestSourcesStoreOversizeNotPushed(t *testing.T) {
-	data := []byte("eleven bytes")
-	m := newMiniOCI()
-	defer m.close()
-	lock := writeSidecar(t, oneSourceLock(data))
-	stubDownload(t, map[string][]byte{"https://x/a.tgz": data})
-	old := maxStoreBytes
-	maxStoreBytes = 3
-	defer func() { maxStoreBytes = old }()
-	code, _, errs := storeRun(t, lock, t.TempDir(), "--to", m.base())
-	if code != 0 || len(m.tags) != 0 || !strings.Contains(errs, "not stored") {
-		t.Fatalf("code %d tags %v err %q", code, m.tags, errs)
+	// Both sides of the bound, and a failed stat is not "oversize".
+	for _, c := range []struct {
+		size int64
+		err  error
+		want bool
+	}{
+		{artifact.MaxSourceBytes, nil, false},
+		{artifact.MaxSourceBytes + 1, nil, true},
+		{artifact.MaxSourceBytes + 1, os.ErrNotExist, false},
+		{0, nil, false},
+	} {
+		var fi os.FileInfo
+		if c.err == nil {
+			fi = sizedInfo{c.size}
+		}
+		if got := overStoreBound(fi, c.err); got != c.want {
+			t.Errorf("overStoreBound(%d, %v) = %v, want %v", c.size, c.err, got, c.want)
+		}
 	}
 }
+
+// sizedInfo is a FileInfo of a chosen size, for bounds too big to write.
+type sizedInfo struct{ n int64 }
+
+func (s sizedInfo) Name() string       { return "big" }
+func (s sizedInfo) Size() int64        { return s.n }
+func (s sizedInfo) Mode() os.FileMode  { return 0o644 }
+func (s sizedInfo) ModTime() time.Time { return time.Time{} }
+func (s sizedInfo) IsDir() bool        { return false }
+func (s sizedInfo) Sys() any           { return nil }
 
 // A local store that cannot be written is an error of the run, not a warning,
 // and nothing is pushed for bytes that were not kept.
