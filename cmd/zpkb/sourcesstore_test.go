@@ -184,7 +184,7 @@ func TestSourcesStoreOversizeNotPushed(t *testing.T) {
 	} {
 		var fi os.FileInfo
 		if c.err == nil {
-			fi = sizedInfo{c.size}
+			fi = storeSizedInfo{c.size}
 		}
 		if got := overStoreBound(fi, c.err); got != c.want {
 			t.Errorf("overStoreBound(%d, %v) = %v, want %v", c.size, c.err, got, c.want)
@@ -192,15 +192,15 @@ func TestSourcesStoreOversizeNotPushed(t *testing.T) {
 	}
 }
 
-// sizedInfo is a FileInfo of a chosen size, for bounds too big to write.
-type sizedInfo struct{ n int64 }
+// storeSizedInfo is a FileInfo of a chosen size, for bounds too big to write.
+type storeSizedInfo struct{ n int64 }
 
-func (s sizedInfo) Name() string       { return "big" }
-func (s sizedInfo) Size() int64        { return s.n }
-func (s sizedInfo) Mode() os.FileMode  { return 0o644 }
-func (s sizedInfo) ModTime() time.Time { return time.Time{} }
-func (s sizedInfo) IsDir() bool        { return false }
-func (s sizedInfo) Sys() any           { return nil }
+func (s storeSizedInfo) Name() string       { return "big" }
+func (s storeSizedInfo) Size() int64        { return s.n }
+func (s storeSizedInfo) Mode() os.FileMode  { return 0o644 }
+func (s storeSizedInfo) ModTime() time.Time { return time.Time{} }
+func (s storeSizedInfo) IsDir() bool        { return false }
+func (s storeSizedInfo) Sys() any           { return nil }
 
 // A local store that cannot be written is an error of the run, not a warning,
 // and nothing is pushed for bytes that were not kept.
