@@ -126,3 +126,18 @@ func TestStoreIsNotAskedForAnUnpinnedURL(t *testing.T) {
 		t.Errorf("upstream hits = %d, want 1", upstream.Load())
 	}
 }
+
+// A path the store hands back that cannot be hashed is a refusal, not a silent
+// fall-through to the upstream.
+func TestStoreUnhashableAnswerIsARefusal(t *testing.T) {
+	body := gzWrap(t, sampleTar(t))
+	url, _, upstream, _ := storeFixture(t, body, func(string) ([]byte, error) { return body, nil })
+	dir := t.TempDir()
+	Store = func(string) (string, error) { return dir, nil } // a directory: opens, cannot be read
+	if _, err := Fetch(url, t.TempDir(), 1); err == nil {
+		t.Fatal("an unhashable store answer was accepted")
+	}
+	if upstream.Load() != 0 {
+		t.Errorf("upstream contacted %d times", upstream.Load())
+	}
+}
