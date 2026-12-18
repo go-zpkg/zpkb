@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"strings"
@@ -192,6 +193,31 @@ func TestSignatureIssuerRefusals(t *testing.T) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// An ASCII-armoured signature names its issuer too, and discovery accepts it.
+func TestDiscoveryAcceptsAnArmouredSignature(t *testing.T) {
+	f := newGNUFixture(t)
+	var armoured bytes.Buffer
+	if err := openpgp.ArmoredDetachSign(&armoured, f.signer, bytes.NewReader(f.tarball), nil); err != nil {
+		t.Fatal(err)
+	}
+	id, err := signatureIssuer(armoured.Bytes())
+	if err != nil {
+		t.Fatalf("signatureIssuer: %v", err)
+	}
+	if want := fmt.Sprintf("%016X", f.signer.PrimaryKey.KeyId); id != want {
+		t.Errorf("issuer %s, want %s", id, want)
+	}
+	f.served["/gnu/grep/grep-3.12.tar.gz.sig"] = armoured.Bytes()
+	path, digest, err := DownloadChecked(gnuTarball)
+	if err != nil {
+		t.Fatalf("DownloadChecked: %v", err)
+	}
+	defer os.Remove(path)
+	if digest != sha256Hex(f.tarball) {
+		t.Errorf("digest %s, want %s", digest, sha256Hex(f.tarball))
 	}
 }
 
