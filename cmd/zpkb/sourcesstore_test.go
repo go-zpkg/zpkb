@@ -3,6 +3,12 @@ package main
 import (
 	"bytes"
 	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
+	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -158,5 +164,69 @@ func TestSourcesStoreUnreachableDoesNotFail(t *testing.T) {
 		if !strings.Contains(errs, want) {
 			t.Errorf("stderr lacks %q (a silent failure looks like an empty store):\n%s", want, errs)
 		}
+	}
+}
+
+// An archive over the bound PullSource would refuse is not pushed (it could
+// never be read back), and the run still succeeds.
+func TestSourcesStoreOversizeNotPushed(t *testing.T) {
+	data := []byte("eleven bytes")
+	m := newMiniOCI()
+	defer m.close()
+	lock := writeSidecar(t, oneSourceLock(data))
+	stubDownload(t, map[string][]byte{"https://x/a.tgz": data})
+	old := maxStoreBytes
+	maxStoreBytes = 3
+	defer func() { maxStoreBytes = old }()
+	code, _, errs := storeRun(t, lock, t.TempDir(), "--to", m.base())
+	if code != 0 || len(m.tags) != 0 || !strings.Contains(errs, "not stored") {
+		t.Fatalf("code %d tags %v err %q", code, m.tags, errs)
+	}
+}
+
+// A local store that cannot be written is an error of the run, not a warning,
+// and nothing is pushed for bytes that were not kept.
+func TestSourcesStoreLocalWriteFailureFailsTheRun(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root writes anywhere")
+	}
+	data := []byte("not kept")
+	m := newMiniOCI()
+	defer m.close()
+	lock := writeSidecar(t, oneSourceLock(data))
+	stubDownload(t, map[string][]byte{"https://x/a.tgz": data})
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "sha256"), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(filepath.Join(dir, "sha256"), 0o700)
+	code, _, errs := storeRun(t, lock, dir, "--to", m.base())
+	if code == 0 || len(m.tags) != 0 {
+		t.Fatalf("code %d tags %v err %q: a store that cannot keep the bytes must fail the run", code, m.tags, errs)
+	}
+}
+
+// The pusher's own failures: a ref that is not oci://, and a registry whose
+// existence check errors (it must not push blind).
+func TestSourcesStorePusherFailures(t *testing.T) {
+	data := []byte("x")
+	sha := osrcSHA(data)
+	if err := sourcePusher("https://not-oci/x", sha, data); err == nil {
+		t.Error("a non-oci ref was accepted")
+	}
+	m := newMiniOCI()
+	defer m.close()
+	target, _ := url.Parse(m.srv.URL)
+	proxy := httputil.NewSingleHostReverseProxy(target)
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/manifests/") && r.Method != "PUT" {
+			w.WriteHeader(500)
+			return
+		}
+		proxy.ServeHTTP(w, r)
+	}))
+	defer front.Close()
+	if err := sourcePusher("oci://"+strings.TrimPrefix(front.URL, "http://")+"/go-zpkg/artifacts", sha, data); err == nil || len(m.tags) != 0 {
+		t.Errorf("an existence check that failed still pushed: err %v tags %v", err, m.tags)
 	}
 }

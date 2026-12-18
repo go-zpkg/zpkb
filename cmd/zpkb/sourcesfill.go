@@ -190,11 +190,15 @@ func fillOneTo(dir, sha, url, from, to string, st *mirrorHealth, stderr io.Write
 	return nil
 }
 
+// maxStoreBytes is the largest source the store is given: what PullSource serves.
+// A variable so a test can lower it.
+var maxStoreBytes int64 = artifact.MaxSourceBytes
+
 // fillMirror pushes the file at path, already verified to hash to sha, to the
 // source store `to`. Never fails the run.
 func fillMirror(to, sha, path string, st *mirrorHealth, stderr io.Writer) {
 	fi, err := os.Stat(path)
-	if err == nil && fi.Size() > artifact.MaxSourceBytes {
+	if err == nil && fi.Size() > maxStoreBytes {
 		// PullSource would refuse it, so storing it would only waste the push.
 		st.pushSkipped++
 		fmt.Fprintf(stderr, "sources: %s is %d bytes, over the %d the store serves; not stored\n", sha, fi.Size(), int64(artifact.MaxSourceBytes))

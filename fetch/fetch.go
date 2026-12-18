@@ -133,6 +133,12 @@ func fetchToTemp(url string) (path, digest string, err error) {
 			return "", "", err
 		}
 	}
+	if !handled && Store != nil {
+		path, digest, handled, err = storeToTemp(url)
+		if err != nil {
+			return "", "", err
+		}
+	}
 	if !handled {
 		// Download to a temp file FIRST, resumably: a truncated stream cannot be
 		// recovered once the extractor has begun consuming it.
@@ -170,6 +176,43 @@ func fetchToTemp(url string) (path, digest string, err error) {
 		Mirror(path, digest, url)
 	}
 	return path, digest, nil
+}
+
+// Store, when set, is the READING half of a source store (a registry keyed by
+// sha256): asked, before the network, for the bytes of a URL whose digest a
+// recipe or the source lock pins. It returns the path of a temp file the caller
+// removes, or "" for a miss; an unreachable store is a miss that the
+// implementation reports itself, because a build must not fail for want of a
+// cache. A non-nil error is a refusal.
+//
+// ⛔ The bytes are hashed HERE and must equal the pin: a store that answers
+// with other bytes is ErrSourceDigestMismatch, never a reason to download
+// instead. Only a pinned URL is ever asked: an unpinned one has no address.
+var Store func(sha256hex string) (path string, err error)
+
+// storeToTemp asks Store for url's pinned digest.
+func storeToTemp(url string) (path, digest string, handled bool, err error) {
+	want, ok := pinFor(url)
+	if !ok || !ValidSHA256(want) {
+		return "", "", false, nil
+	}
+	p, err := Store(want)
+	if err != nil {
+		return "", "", false, err
+	}
+	if p == "" {
+		return "", "", false, nil
+	}
+	got, err := sha256File(p)
+	if err != nil {
+		osRemove(p)
+		return "", "", false, fmt.Errorf("fetch: hash the source store's bytes for %s: %w", url, err)
+	}
+	if got != want {
+		osRemove(p)
+		return "", "", false, fmt.Errorf("%w: the source store answered %s with bytes hashing to %s, pinned %s", ErrSourceDigestMismatch, url, got, want)
+	}
+	return p, got, true, nil
 }
 
 // FetchFile downloads url and COPIES it, unextracted, to destDir under the last

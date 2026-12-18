@@ -1831,6 +1831,16 @@ fetch: this URL has served different bytes before: https://…/x-1.2.tar.gz
 Trust on first use. It does not make an upstream trustworthy — it makes a
 **change** visible, which is the part nobody had.
 
+`--source-mirror` is also **read**, by digest, before the network. A source
+whose sha256 a recipe (or the source lock) pins is looked up in the store
+first; a hit is hashed again against the pin and used without contacting the
+upstream, so a rebuild stops downloading what the store holds. A store that
+answers with other bytes is `ErrSourceDigestMismatch` — a refusal, never a
+silent re-download. A miss downloads from the upstream and then fills the store;
+a store that cannot be reached is said once (`source store: UNREACHABLE …`),
+skipped for the rest of the run, and does not fail the build. Only pinned
+sources are ever asked: an unpinned URL has no address.
+
 A version bump is not a change here: the version is in the URL, so a new
 release asks a question that has never been asked and is recorded rather than
 refused. What fires is the *same* URL serving *different* bytes — a re-cut
