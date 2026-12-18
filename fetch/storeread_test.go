@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
 )
@@ -134,8 +135,12 @@ func TestStoreUnhashableAnswerIsARefusal(t *testing.T) {
 	url, _, upstream, _ := storeFixture(t, body, func(string) ([]byte, error) { return body, nil })
 	dir := t.TempDir()
 	Store = func(string) (string, error) { return dir, nil } // a directory: opens, cannot be read
-	if _, err := Fetch(url, t.TempDir(), 1); err == nil {
+	_, err := Fetch(url, t.TempDir(), 1)
+	if err == nil {
 		t.Fatal("an unhashable store answer was accepted")
+	}
+	if errors.Is(err, ErrSourceDigestMismatch) || !strings.Contains(err.Error(), "hash the source store's bytes") {
+		t.Errorf("err = %v: an I/O failure must not be reported as a digest mismatch", err)
 	}
 	if upstream.Load() != 0 {
 		t.Errorf("upstream contacted %d times", upstream.Load())
