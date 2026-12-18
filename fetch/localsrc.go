@@ -175,10 +175,12 @@ func Download(url string) (path, digest string, err error) {
 //
 // It is also the one place an UNPINNED GNU source may be read from a mirror
 // (gnudiscover.go): the bytes are accepted only if their GNU detached signature
-// verifies against the committed GNU keyring, otherwise ErrGNUSigUnverified.
+// verifies against the package's DECLARED signer (gnu-signers.go) in the
+// committed GNU keyring, otherwise ErrGNUSigUnverified (or ErrGNUSignerUnpinned
+// when no signer is declared).
 func DownloadChecked(url string) (path, digest string, err error) {
 	end := beginDiscovery(url)
-	path, digest, size, err := digestKept(url)
+	path, digest, _, err = digestKept(url)
 	end()
 	if err != nil {
 		return "", "", err
@@ -190,7 +192,7 @@ func DownloadChecked(url string) (path, digest string, err error) {
 				return "", "", fmt.Errorf("%w: %s read from %s hashes to %s, pinned %s",
 					ErrMirrorDigestMismatch, url, mirror, digest, want)
 			}
-		} else if err := verifyDiscovered(path, digest, size, url); err != nil {
+		} else if err := verifyDiscovered(path, url); err != nil {
 			osRemove(path)
 			return "", "", err
 		}

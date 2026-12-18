@@ -850,12 +850,25 @@ each digest from the mirror by digest, else from upstream, verifies the
 `sha256` and stores `DIR/sha256/<hex>`; bytes that do not hash to the digest
 are refused (`SOURCE-DIGEST-MISMATCH`), including from a mirror, which is never
 retried against the upstream. When ftp.gnu.org does not answer, `lock -sources`
-may learn the digest of an UNPINNED GNU source from a mirror, but only if the
-source's GNU detached signature (`<file>.sig`, at most 8 KiB, fetched from the
-same mirror) verifies against the keyring committed as `fetch/gnu-keyring.gpg`
-(provenance in `fetch/gnu-keyring.SOURCE`); otherwise nothing is recorded
-(`GNU-SIG-UNVERIFIED`). The trust root is therefore "any key in the GNU keyring",
-and a build, which has no such grant, still refuses an unpinned mirror read.
+may learn the digest of an UNPINNED GNU source from a mirror (`zpkb sources`
+reaches the same discovery for a source its lock has no digest for), but only if
+the package has a DECLARED SIGNER (`fetch/gnu-signers.go`: a full 40-hex primary
+fingerprint per package, each taken from the maintainer's release announcement)
+and the source's GNU detached signature (`<file>.sig`, at most 8 KiB) was made
+by that key or by a signing subkey of it, verifies over the bytes received, and
+passes the policy below. A package with no declared signer is refused as
+`GNU-SIGNER-UNPINNED`; anything else that fails is `GNU-SIG-UNVERIFIED`, and
+nothing is recorded. The keyring (`fetch/gnu-keyring.gpg`, provenance in
+`fetch/gnu-keyring.SOURCE`) only supplies the declared key's bytes, and its
+sha256 is pinned in code: another keyring is refused. The policy is judged at
+the time of the run, not at the time the signature claims: an expired key, a
+key revoked for any reason, RSA under 2048 bits, DSA, a SHA-1 or MD5 digest and
+a signature dated in the future are refused. A source over 1 GiB is refused. A
+signature that does not verify stops `lock -sources`; the next mirror is not
+tried in its place. A build, which has no grant, still refuses an unpinned
+mirror read. The `.sig` is not necessarily served by the mirror that served the
+tarball; the declared key makes that harmless, since a signature that does not
+verify over the bytes received is refused whichever mirror it came from.
 With `--source-dir` **and** `--offline`
 the factory never downloads: a source absent from the store is refused before
 any build (`OFFLINE-SOURCE-MISSING`). Online, the store is only an accelerator
@@ -1901,8 +1914,9 @@ both in `versions`:
   HTTP answer (404, 403) never opens it.
 - **GNU mirror chain, for listings, for pinned sources, and for signed
   discovery.** `zpkb lock -sources` alone may also read an unpinned GNU source
-  from it, when the GNU detached signature verifies against the committed
-  keyring (`GNU-SIG-UNVERIFIED` otherwise; go-zpkg/zpkb#112). A failed
+  from it, when the GNU detached signature was made by the package's declared
+  signer (`GNU-SIGNER-UNPINNED` if none, `GNU-SIG-UNVERIFIED` otherwise;
+  go-zpkg/zpkb#112; `zpkb sources` reaches it too). A failed
   `https://ftp.gnu.org/gnu/…` request is asked of an ordered chain of mirrors,
   and one line on stderr names the mirror that answered. The default chain is
   `https://ftpmirror.gnu.org`, then `https://mirrors.kernel.org` and

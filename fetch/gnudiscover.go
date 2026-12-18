@@ -2,13 +2,18 @@ package fetch
 
 import (
 	"bytes"
+	"crypto"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
-	"strconv"
+	"strings"
 	"sync"
+	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp"
 	"github.com/ProtonMail/go-crypto/openpgp/armor"
 	"github.com/ProtonMail/go-crypto/openpgp/packet"
 )
@@ -19,12 +24,22 @@ import (
 // A mirror may serve a source only when something other than the mirror vouches
 // for the bytes. A build has the recipe's pin. `zpkb lock -sources` is the one
 // caller with no pin, since learning the digest is its job, so for the URLs it
-// is downloading it may read a GNU source from a mirror ONLY IF the GNU detached
-// signature of those exact bytes verifies against the GNU keyring committed in
-// this repository (gnu-keyring.gpg, provenance in gnu-keyring.SOURCE). Only then
-// does the digest of the bytes reach the sidecar. A plain build never gets this
-// permission: it is granted per URL, by DownloadChecked, for the length of one
-// download.
+// is downloading it may read a GNU source from a mirror ONLY IF
+//
+//   - the package's release signer is DECLARED (gnu-signers.go: the full
+//     fingerprint, from the release announcement), else GNU-SIGNER-UNPINNED;
+//   - the embedded keyring (gnu-keyring.gpg) hashes to the digest pinned in this
+//     file, so a swapped keyring is refused at load;
+//   - the GNU detached signature of those exact bytes verifies against THAT
+//     signer, judged now: an expired or revoked key, a weak key (DSA, RSA under
+//     2048 bits), a SHA-1/MD5 signature and a signature dated in the future are
+//     all refused. The mirror chooses the .sig it serves, so nothing in it (not
+//     its issuer, not its creation time) is trusted to name the signer or the
+//     clock.
+//
+// Only then does the digest of the bytes reach the sidecar. A plain build never
+// gets this permission: it is granted per URL, by DownloadChecked, for the
+// length of one download.
 
 // GNUSigUnverifiedCode is the code of every refusal below.
 const GNUSigUnverifiedCode = "GNU-SIG-UNVERIFIED"
@@ -37,11 +52,26 @@ var ErrGNUSigUnverified = errors.New(GNUSigUnverifiedCode)
 // is a few hundred bytes.
 const maxGNUSig = 8 << 10
 
+// MaxDiscoveredSource bounds an UNPINNED source read for discovery, so a mirror
+// cannot fill the disk with a body nobody pinned. The largest GNU release
+// tarballs are a few hundred MiB.
+var MaxDiscoveredSource int64 = 1 << 30
+
 // gnuKeyring is the GNU keyring, a binary OpenPGP key file. It is a variable so a
 // test can substitute a keyring it generated; nothing at run time sets it.
 //
 //go:embed gnu-keyring.gpg
 var gnuKeyring []byte
+
+// gnuKeyringSHA256 is the digest the embedded keyring must have. It is checked
+// at every discovery, so replacing the file without this line (or this line
+// without a review of the file) is refused. gnu-keyring.SOURCE records where the
+// bytes came from. A test substitutes it together with gnuKeyring.
+var gnuKeyringSHA256 = "4ca09b53f83528ed6b73d2e212f03f659fedc7e16da6369f0ae7b6da5c0acf82"
+
+// discoveryNow is the clock a discovery judges keys by: NOW, never a time the
+// signature states.
+var discoveryNow = time.Now
 
 var (
 	discMu      sync.Mutex
@@ -69,40 +99,202 @@ func isDiscovering(url string) bool {
 	return discovering[url] > 0
 }
 
+// discoveryBounded caps the body of a download that runs under a discovery
+// grant, one byte past the bound so the overrun is seen.
+func discoveryBounded(url string, r io.Reader) io.Reader {
+	if isDiscovering(url) {
+		return io.LimitReader(r, MaxDiscoveredSource+1)
+	}
+	return r
+}
+
+func discoveryTooBig(url string, got int64) bool {
+	return got > MaxDiscoveredSource && isDiscovering(url)
+}
+
 func gnuSigRefusal(url, why, todo string) error {
 	return fmt.Errorf("%w: %s was read from a GNU mirror and its digest is NOT recorded: %s. %s",
 		ErrGNUSigUnverified, url, why, todo)
 }
 
+func keyringDigest() string {
+	d := sha256.Sum256(gnuKeyring)
+	return hex.EncodeToString(d[:])
+}
+
 // verifyDiscovered judges the bytes of url, held at path, that came from a GNU
-// mirror with no pin. Any failure is ErrGNUSigUnverified.
-func verifyDiscovered(path, digest string, size int64, url string) error {
+// mirror with no pin. Any failure is ErrGNUSigUnverified, or
+// ErrGNUSignerUnpinned when no signer is declared for the package.
+func verifyDiscovered(path, url string) error {
 	const retry = "Run `zpkb lock -sources` from a host that reaches ftp.gnu.org, or pin the sha256 in the recipe"
+	pkg := gnuPackage(url)
+	fprs := gnuSigners[pkg]
+	if len(fprs) == 0 {
+		return gnuSignerUnpinned(url, pkg)
+	}
+	if got := keyringDigest(); got != gnuKeyringSHA256 {
+		return gnuSigRefusal(url, "the embedded GNU keyring hashes to "+got+", not the "+gnuKeyringSHA256+
+			" pinned in fetch/gnudiscover.go", "Review the keyring and update both files together")
+	}
 	_, sig, err := firstSignatureMax([]string{url + ".sig"}, maxGNUSig)
 	if err != nil {
 		return gnuSigRefusal(url, "no detached signature could be read ("+err.Error()+")", retry)
 	}
-	issuer, err := signatureIssuer(sig)
+	s, err := parseDetachedSig(sig)
 	if err != nil {
 		return gnuSigRefusal(url, err.Error(), retry)
 	}
-	keys, scanned, err := readKeyring(gnuKeyring, issuer)
-	if id, perr := strconv.ParseUint(issuer, 16, 64); err == nil && perr == nil && len(keys.KeysById(id)) == 0 {
-		err = errors.New("the keyring holds no key with that id")
+	now := discoveryNow()
+	if err := judgeSignature(s, now); err != nil {
+		return gnuSigRefusal(url, err.Error(), retry)
+	}
+
+	// Only the entity of a DECLARED fingerprint is loaded (readKeyring narrows
+	// to it when the whole ring does not parse, which the real one does not), and
+	// it alone is handed to the verifier: no other key, and no other key's
+	// subkey, can be the signer.
+	issuer := *s.IssuerKeyId
+	var readErr error
+	for _, fpr := range fprs {
+		keys, _, err := readKeyring(gnuKeyring, fpr)
+		if err != nil {
+			readErr = err
+			continue
+		}
+		e := entityByFingerprint(keys, fpr)
+		if e == nil || !ownsKey(e, issuer) {
+			continue
+		}
+		if err := judgeSigner(e, issuer, now); err != nil {
+			return gnuSigRefusal(url, "the signer "+fpr+" is refused: "+err.Error(), retry)
+		}
+		return checkOverFile(path, url, sig, openpgp.EntityList{e}, now)
+	}
+	detail := ""
+	if readErr != nil {
+		detail = "; " + readErr.Error()
+	}
+	return gnuSigRefusal(url, fmt.Sprintf("the signature was made by key %016X, which is neither a declared signer of "+
+		"gnu/%s (%s) nor a subkey of one%s", issuer, pkg, strings.Join(fprs, ", "), detail),
+		"If the maintainer changed, update gnuSigners from the release announcement")
+}
+
+func checkOverFile(path, url string, sig []byte, ring openpgp.EntityList, now time.Time) error {
+	f, err := osOpenFetched(path)
+	if err != nil {
+		return gnuSigRefusal(url, "the downloaded bytes cannot be reopened ("+err.Error()+")", "Retry")
+	}
+	defer f.Close()
+	cfg := &packet.Config{Time: func() time.Time { return now }}
+	if bytes.Contains(sig, []byte("-----BEGIN PGP SIGNATURE-----")) {
+		_, err = openpgp.CheckArmoredDetachedSignature(ring, f, bytes.NewReader(sig), cfg)
+	} else {
+		_, err = openpgp.CheckDetachedSignature(ring, f, bytes.NewReader(sig), cfg)
 	}
 	if err != nil {
-		return gnuSigRefusal(url, "the signing key "+issuer+" is not in the committed GNU keyring ("+err.Error()+")",
-			"If it is a new maintainer, refresh fetch/gnu-keyring.gpg (see gnu-keyring.SOURCE)")
-	}
-	if _, err := verifyKept(path, digest, size, url, url+".sig", sig, keys, scanned, issuer, CoversServed); err != nil {
 		return gnuSigRefusal(url, "the signature does not verify over those bytes ("+err.Error()+")",
 			"A mirror may be serving other bytes: retry, or run from a host that reaches ftp.gnu.org")
 	}
 	return nil
 }
 
-// signatureIssuer is the 16-digit key id the signature names as its signer.
-func signatureIssuer(sig []byte) (string, error) {
+func entityByFingerprint(keys openpgp.EntityList, fpr string) *openpgp.Entity {
+	for _, e := range keys {
+		if strings.EqualFold(fmt.Sprintf("%X", e.PrimaryKey.Fingerprint), fpr) {
+			return e
+		}
+	}
+	return nil
+}
+
+// ownsKey reports whether id is the key id of e's primary key or of one of its
+// subkeys.
+func ownsKey(e *openpgp.Entity, id uint64) bool {
+	if e.PrimaryKey.KeyId == id {
+		return true
+	}
+	for _, sk := range e.Subkeys {
+		if sk.PublicKey.KeyId == id {
+			return true
+		}
+	}
+	return false
+}
+
+// judgeSignature refuses what the signature itself states that a verifier must
+// not accept: a digest that is not collision resistant, or a creation time in
+// the future (an hour of clock skew is allowed).
+func judgeSignature(s *packet.Signature, now time.Time) error {
+	switch s.Hash {
+	case crypto.SHA224, crypto.SHA256, crypto.SHA384, crypto.SHA512, crypto.SHA3_256, crypto.SHA3_512:
+	default:
+		return fmt.Errorf("the signature uses the digest %v, which is not collision resistant", s.Hash)
+	}
+	if s.CreationTime.After(now.Add(time.Hour)) {
+		return fmt.Errorf("the signature is dated %s, in the future", s.CreationTime.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
+// judgeSigner judges, at now, the key that made the signature: the pinned primary
+// itself, or a valid signing subkey of it. Expiry is judged at NOW (the time a
+// signature states is the mirror's to choose), a revocation of any reason is
+// final, and a key a modern verifier would not take is refused.
+func judgeSigner(e *openpgp.Entity, issuer uint64, now time.Time) error {
+	if len(e.Revocations) > 0 {
+		return errors.New("the key is revoked")
+	}
+	id := e.PrimaryIdentity()
+	if id == nil || id.SelfSignature == nil {
+		return errors.New("the key has no usable self-signature")
+	}
+	if e.PrimaryKey.KeyExpired(id.SelfSignature, now) {
+		return errors.New("the key is expired")
+	}
+	if err := strongKey(e.PrimaryKey); err != nil {
+		return err
+	}
+	if e.PrimaryKey.KeyId == issuer {
+		if id.SelfSignature.FlagsValid && !id.SelfSignature.FlagSign {
+			return errors.New("the primary key is not allowed to sign")
+		}
+		return nil
+	}
+	for _, sk := range e.Subkeys {
+		if sk.PublicKey.KeyId != issuer {
+			continue
+		}
+		switch {
+		case len(sk.Revocations) > 0:
+			return errors.New("the signing subkey is revoked")
+		case sk.PublicKey.KeyExpired(sk.Sig, now):
+			return errors.New("the signing subkey is expired")
+		case !sk.Sig.FlagsValid || !sk.Sig.FlagSign:
+			return errors.New("the subkey is not a signing subkey")
+		}
+		return strongKey(sk.PublicKey)
+	}
+	return errors.New("the signer is not a key of this entity")
+}
+
+// strongKey accepts RSA of at least 2048 bits and the elliptic-curve algorithms,
+// and nothing else: DSA and short RSA keys are not a basis for recording a digest.
+func strongKey(k *packet.PublicKey) error {
+	switch k.PubKeyAlgo {
+	case packet.PubKeyAlgoRSA, packet.PubKeyAlgoRSASignOnly:
+		if bits, err := k.BitLength(); err != nil || bits < 2048 {
+			return fmt.Errorf("the key is RSA of %d bits, under the 2048 required", bits)
+		}
+	case packet.PubKeyAlgoECDSA, packet.PubKeyAlgoEdDSA, packet.PubKeyAlgoEd25519, packet.PubKeyAlgoEd448:
+	default:
+		return fmt.Errorf("the key algorithm %d is not accepted (DSA and the like)", k.PubKeyAlgo)
+	}
+	return nil
+}
+
+// parseDetachedSig is the first signature packet of a binary or ASCII-armoured
+// detached signature, which must name an issuer key id.
+func parseDetachedSig(sig []byte) (*packet.Signature, error) {
 	var body io.Reader = bytes.NewReader(sig)
 	why := errors.New("the file holds no OpenPGP signature packet")
 	if bytes.Contains(sig, []byte("-----BEGIN PGP SIGNATURE-----")) {
@@ -121,11 +313,11 @@ func signatureIssuer(sig []byte) (string, error) {
 			break
 		}
 		if s, ok := p.(*packet.Signature); ok {
-			if id := s.IssuerKeyId; id != nil {
-				return fmt.Sprintf("%016X", *id), nil
+			if s.IssuerKeyId != nil {
+				return s, nil
 			}
 			why = errors.New("the signature names no issuer key id")
 		}
 	}
-	return "", why
+	return nil, why
 }

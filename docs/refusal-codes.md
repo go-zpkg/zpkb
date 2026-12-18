@@ -136,13 +136,33 @@ without `-sources` removes the old sidecar.
 (ftp.gnu.org did not answer), and the source's GNU detached signature could not
 be verified, so the digest is NOT recorded and the lock is not written. The
 message says why: no `.sig` on the mirror (or one over 8 KiB), an unreadable
-signature, a signing key absent from the committed GNU keyring
-(`fetch/gnu-keyring.gpg`), or a signature that does not verify over the bytes
-received. A plain build never takes this path: it refuses an unpinned GNU URL
-before asking any mirror.
+signature, a keyring that is not the one pinned in code, a signature made by a
+key that is not the package's declared signer (or a signing subkey of it), a
+declared signer absent from the committed GNU keyring (`fetch/gnu-keyring.gpg`),
+a signer or signature the policy refuses (expired now, revoked for any reason,
+RSA under 2048 bits, DSA, a SHA-1 or MD5 digest, a signature dated in the
+future), a source larger than 1 GiB, or a signature that does not verify over
+the bytes received. Expiry is judged at the time of the run, never at the time
+the signature claims. A mirror that answers with such a refusal is not skipped
+for the next one. A plain build never takes this path: it refuses an unpinned
+GNU URL before asking any mirror. `zpkb sources` reaches the same discovery for
+a source its lock has no digest for, so the same refusals apply there.
 
 Fix: run `zpkb lock -sources` from a host that reaches ftp.gnu.org, or pin the
-sha256 in the recipe; for an unknown signer, refresh the keyring.
+sha256 in the recipe.
+
+## GNU-SIGNER-UNPINNED
+
+`zpkb lock -sources` (or `zpkb sources`) would have to discover the digest of an
+unpinned GNU source through a mirror, but no signer is declared for that
+package, so nothing says whose signature to trust. The signer is chosen by us in
+`fetch/gnu-signers.go` (a table from the package directory under
+`https://ftp.gnu.org/gnu/` to full 40-hex primary-key fingerprints), never by
+the signature a mirror serves.
+
+Fix: add the package with the fingerprint taken from the maintainer's release
+announcement (quote its URL in the comment and the PR), or pin the sha256 in
+the recipe.
 
 ## LOCK-OVERRIDES-MISMATCH
 

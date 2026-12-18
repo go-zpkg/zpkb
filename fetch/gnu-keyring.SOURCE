@@ -6,8 +6,21 @@ size:    3894664
 sha256: 4ca09b53f83528ed6b73d2e212f03f659fedc7e16da6369f0ae7b6da5c0acf82
 
 Not verified: the keyring's own detached signature (gnu-keyring.gpg.sig) was not
-checked when this copy was taken. It is the trust root of `zpkb lock -sources`
-discovery through a GNU mirror (gnudiscover.go); refresh it from ftp.gnu.org when
-that host is reachable, and update this file and the sha256 above together.
+checked when this copy was taken, and ftp.gnu.org did not answer from the host
+that took it, so no second source was compared either. The copy came from a
+third-party mirror and nothing here proves it is GNU's file.
+
+What limits the damage: the sha256 above is pinned in Go (gnuKeyringSHA256 in
+fetch/gnudiscover.go) and checked on every discovery, and the keyring is no
+longer a trust root by itself: discovery accepts only the signer a package
+DECLARES in fetch/gnu-signers.go, by full fingerprint taken from the
+maintainer's release announcement, and uses this file only to obtain that
+key's bytes. A substituted keyring can at worst hold another key under the same
+fingerprint, which a fingerprint does not allow.
+
+To refresh: fetch gnu-keyring.gpg and gnu-keyring.gpg.sig from ftp.gnu.org when
+that host is reachable, verify the signature, then update this file, the sha256
+above and gnuKeyringSHA256 together.
+
 go-crypto cannot read the whole file ("Cannot have multiple embedded
 signatures"); readKeyring narrows to the signer's key (keyByFingerprint).
