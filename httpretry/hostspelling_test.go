@@ -46,6 +46,35 @@ func TestIsGNURequestOfNoRequestIsFalse(t *testing.T) {
 	}
 }
 
+// A breaker key is the host plus any port that is not the scheme's default.
+func TestHostKeyDropsOnlyTheDefaultPort(t *testing.T) {
+	for u, want := range map[string]string{
+		"https://FTP.GNU.ORG/x":     "ftp.gnu.org",
+		"https://ftp.gnu.org:443/x": "ftp.gnu.org",
+		"http://ftp.gnu.org:80/x":   "ftp.gnu.org",
+		"https://127.0.0.1:8443/x":  "127.0.0.1:8443",
+		"http://127.0.0.1:443/x":    "127.0.0.1:443",
+		"https://127.0.0.1:80/x":    "127.0.0.1:80",
+		"https://a.example:8443/x":  "a.example:8443",
+	} {
+		r, err := http.NewRequest(http.MethodGet, u, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := HostKey(r.URL); got != want {
+			t.Errorf("HostKey(%s)=%q, want %q", u, got, want)
+		}
+	}
+}
+
+// An entry that is not an absolute URL is said, not silently dropped.
+func TestGNUMirrorRefusalsNamesAnEntryWithoutAHost(t *testing.T) {
+	ref := GNUMirrorRefusals(env("mirror.example/gnu,https://ok.example"))
+	if len(ref) != 1 || !strings.Contains(ref[0], "not an absolute URL") {
+		t.Errorf("refusals = %v, want one 'not an absolute URL'", ref)
+	}
+}
+
 func TestGNUMirrorChainSkipsFTPGNUOrgInAnySpelling(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "https://ftp.gnu.org/gnu/bison/", nil)
 	ms := GNUMirrorRequests(r, env("https://ftp.gnu.org:443,https://FTP.GNU.ORG/,https://a.example"))

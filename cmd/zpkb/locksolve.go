@@ -300,8 +300,6 @@ func (s *lockSolver) run() (map[string]lockCand, map[string]string) {
 			asked := ""
 			if len(from) > 0 {
 				asked = ": asked " + strings.Join(from, ", ")
-			} else if reason != "" {
-				asked = ":"
 			}
 			why[p] = conflict + asked + reason
 		default:
