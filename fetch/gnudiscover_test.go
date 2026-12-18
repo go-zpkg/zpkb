@@ -120,14 +120,17 @@ func TestDiscoveryRefusesAKeyOutsideTheKeyring(t *testing.T) {
 
 func TestDiscoveryRefusesGarbageAndOversizeSignatures(t *testing.T) {
 	f := newGNUFixture(t)
-	for name, body := range map[string][]byte{
-		"garbage":  []byte("not a signature"),
-		"oversize": bytes.Repeat([]byte{0x42}, maxGNUSig+1),
+	for name, tc := range map[string]struct {
+		body []byte
+		want string
+	}{
+		"garbage":  {[]byte("not a signature"), "no OpenPGP signature packet"},
+		"oversize": {bytes.Repeat([]byte{0x42}, maxGNUSig+1), "no detached signature could be read"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			f.served["/gnu/grep/grep-3.12.tar.gz.sig"] = body
-			if _, _, err := DownloadChecked(gnuTarball); !errors.Is(err, ErrGNUSigUnverified) {
-				t.Fatalf("err = %v, want GNU-SIG-UNVERIFIED", err)
+			f.served["/gnu/grep/grep-3.12.tar.gz.sig"] = tc.body
+			if _, _, err := DownloadChecked(gnuTarball); !errors.Is(err, ErrGNUSigUnverified) || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want GNU-SIG-UNVERIFIED mentioning %q", err, tc.want)
 			}
 		})
 	}
@@ -168,6 +171,40 @@ func TestDownloadCheckedPinnedMirrorDigestMismatch(t *testing.T) {
 	DeclarePin(gnuTarball, placeholderPin)
 	if _, _, err := DownloadChecked(gnuTarball); !errors.Is(err, ErrMirrorDigestMismatch) {
 		t.Fatalf("err = %v, want ErrMirrorDigestMismatch", err)
+	}
+}
+
+// Each unreadable signature is refused for its own reason, so the refusal that
+// names it cannot be dropped without a test noticing.
+func TestSignatureIssuerRefusals(t *testing.T) {
+	// A v4 binary-signature packet with empty subpacket areas: no issuer id.
+	noIssuer := []byte{0x88, 0x13, 4, 0, 1, 8, 0, 6, 5, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 1}
+	for name, tc := range map[string]struct {
+		sig  []byte
+		want string
+	}{
+		"garbage":    {[]byte("not a signature"), "no OpenPGP signature packet"},
+		"bad armour": {[]byte("-----BEGIN PGP SIGNATURE-----"), "armour"},
+		"no issuer":  {noIssuer, "no issuer key id"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := signatureIssuer(tc.sig); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("err = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// The signature cap is a bound with an edge: max bytes pass, max+1 is refused.
+func TestFirstSignatureMaxEdge(t *testing.T) {
+	guardEnv(t, "off")
+	for n, wantErr := range map[int]bool{maxGNUSig - 1: false, maxGNUSig: false, maxGNUSig + 1: true} {
+		body := strings.Repeat("x", n)
+		httpGet = func(string) (*http.Response, error) { return okBody(body), nil }
+		_, got, err := firstSignatureMax([]string{gnuTarball + ".sig"}, maxGNUSig)
+		if (err != nil) != wantErr || (err == nil && len(got) != n) {
+			t.Errorf("len %d: err=%v got %d bytes, wantErr=%v", n, err, len(got), wantErr)
+		}
 	}
 }
 

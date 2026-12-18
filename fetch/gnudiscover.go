@@ -115,7 +115,7 @@ func signatureIssuer(sig []byte) (string, error) {
 	for {
 		p, err := r.Next()
 		if err != nil {
-			return "", errors.New("the file holds no OpenPGP signature packet")
+			break
 		}
 		if s, ok := p.(*packet.Signature); ok {
 			if s.IssuerKeyId == nil {
@@ -124,4 +124,5 @@ func signatureIssuer(sig []byte) (string, error) {
 			return fmt.Sprintf("%016X", *s.IssuerKeyId), nil
 		}
 	}
+	return "", errors.New("the file holds no OpenPGP signature packet")
 }
