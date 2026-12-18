@@ -67,6 +67,7 @@ func installSourceMirror(base string, stderr io.Writer, strict bool) error {
 		return fmt.Errorf("source mirror %s: %w", base, err)
 	}
 	fetch.Pin = pinChecker(store, stderr, strict)
+	fetch.Store = storeReader(base, stderr)
 	fetch.Mirror = func(path, sha, url string) {
 		switch have, err := store.HasSource(sourceMirrorProject, sha); {
 		case err != nil:
@@ -89,6 +90,61 @@ func installSourceMirror(base string, stderr io.Writer, strict bool) error {
 		fmt.Fprintf(stderr, "source mirror: stored %s (%d KiB) from %s\n", sha, len(data)/1024, url)
 	}
 	return nil
+}
+
+// storeReader is fetch.Store over the mirror: a pinned source is read BY ITS
+// DIGEST before the network, so a rebuild does not download what the store
+// already holds. fetch re-hashes what it returns against the pin.
+//
+// A miss is silent (the Mirror hook fills the store after the download). Any
+// other failure is said ONCE, loudly, and the store is then left alone for the
+// rest of the run: a down registry must not fail the build, nor cost a timeout
+// per source.
+func storeReader(base string, stderr io.Writer) func(string) (string, error) {
+	// (createStoreTemp is a seam so a test can make the write or the close fail.)
+	var down bool
+	return func(sha string) (string, error) {
+		if down {
+			return "", nil
+		}
+		data, err := sourcePuller(base, sha)
+		switch {
+		case errors.Is(err, artifact.ErrSourceAbsent):
+			return "", nil
+		case isMirrorDigestMismatch(err):
+			// A poisoned or corrupt tag: the registry ANSWERED, with other bytes
+			// than its address says. That is a refusal, not an outage, and it must
+			// not fall back to the upstream quietly.
+			return "", fmt.Errorf("%w: the source store answered %s with other bytes (a poisoned or corrupt tag sha256-%s; never substituted; delete that tag from the store's sources repository, or run without --source-mirror): %v", fetch.ErrSourceDigestMismatch, sha, sha, err)
+		case err != nil:
+			down = true
+			fmt.Fprintf(stderr, "source store: UNREACHABLE reading %s: %v (downloading from upstream; the store is skipped for the rest of this run)\n", sha, err)
+			return "", nil
+		}
+		f, err := createStoreTemp()
+		if err != nil {
+			return "", err
+		}
+		_, werr := f.Write(data)
+		cerr := f.Close()
+		if werr != nil || cerr != nil {
+			os.Remove(f.Name())
+			return "", fmt.Errorf("source store: writing %s: %w", sha, errors.Join(werr, cerr))
+		}
+		fmt.Fprintf(stderr, "source store: hit %s (%d KiB)\n", sha, len(data)/1024)
+		return f.Name(), nil
+	}
+}
+
+// storeTemp is the file a store hit is written to.
+type storeTemp interface {
+	io.WriteCloser
+	Name() string
+}
+
+// createStoreTemp is a seam over os.CreateTemp.
+var createStoreTemp = func() (storeTemp, error) {
+	return os.CreateTemp("", "zpkb-store-*")
 }
 
 // pinChecker is the consuming half of the source mirror: it asks what this URL

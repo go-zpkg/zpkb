@@ -67,7 +67,7 @@ func withStoreStrict(t *testing.T, s *fakeStore, strict bool) *bytes.Buffer {
 	if err := installSourceMirror("oci://example.invalid/go-zpkg", &log, strict); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { newSourceStore = old; fetch.Mirror = nil; fetch.Pin = nil })
+	t.Cleanup(func() { newSourceStore = old; fetch.Mirror = nil; fetch.Pin = nil; fetch.Store = nil })
 	return &log
 }
 
