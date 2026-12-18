@@ -229,9 +229,16 @@ func TestSourcesStoreLocalWriteFailureFailsTheRun(t *testing.T) {
 func TestSourcesStorePusherFailures(t *testing.T) {
 	data := []byte("x")
 	sha := osrcSHA(data)
-	if err := sourcePusher("https://not-oci/x", sha, data); err == nil {
-		t.Error("a non-oci ref was accepted")
-	}
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("a non-oci ref crashed the pusher instead of returning an error: %v", r)
+			}
+		}()
+		if err := sourcePusher("https://not-oci/x", sha, data); err == nil {
+			t.Error("a non-oci ref was accepted")
+		}
+	}()
 	m := newMiniOCI()
 	defer m.close()
 	target, _ := url.Parse(m.srv.URL)
