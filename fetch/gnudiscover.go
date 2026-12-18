@@ -104,12 +104,15 @@ func verifyDiscovered(path, digest string, size int64, url string) error {
 // signatureIssuer is the 16-digit key id the signature names as its signer.
 func signatureIssuer(sig []byte) (string, error) {
 	var body io.Reader = bytes.NewReader(sig)
+	why := errors.New("the file holds no OpenPGP signature packet")
 	if bytes.Contains(sig, []byte("-----BEGIN PGP SIGNATURE-----")) {
 		block, err := armor.Decode(bytes.NewReader(sig))
-		if err != nil {
-			return "", fmt.Errorf("the signature is not readable armour: %v", err)
+		if err == nil {
+			body = block.Body
+		} else {
+			body = bytes.NewReader(nil)
+			why = fmt.Errorf("the signature is not readable armour: %v", err)
 		}
-		body = block.Body
 	}
 	r := packet.NewReader(body)
 	for {
@@ -118,11 +121,11 @@ func signatureIssuer(sig []byte) (string, error) {
 			break
 		}
 		if s, ok := p.(*packet.Signature); ok {
-			if s.IssuerKeyId == nil {
-				return "", errors.New("the signature names no issuer key id")
+			if id := s.IssuerKeyId; id != nil {
+				return fmt.Sprintf("%016X", *id), nil
 			}
-			return fmt.Sprintf("%016X", *s.IssuerKeyId), nil
+			why = errors.New("the signature names no issuer key id")
 		}
 	}
-	return "", errors.New("the file holds no OpenPGP signature packet")
+	return "", why
 }
