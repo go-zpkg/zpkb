@@ -248,3 +248,65 @@ func TestSourcesStorePusherFailures(t *testing.T) {
 		t.Errorf("an existence check that failed still pushed: err %v tags %v", err, m.tags)
 	}
 }
+
+// fillMirror itself (not only its helper) refuses an oversize file: nothing is
+// pushed and the skip is said.
+func TestFillMirrorOversizeNotPushed(t *testing.T) {
+	data := []byte("small on disk, big by stat")
+	sha := osrcSHA(data)
+	path := filepath.Join(t.TempDir(), "f")
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldStat, oldPush := statFile, sourcePusher
+	defer func() { statFile, sourcePusher = oldStat, oldPush }()
+	pushes := 0
+	sourcePusher = func(string, string, []byte) error { pushes++; return nil }
+
+	for _, c := range []struct {
+		size       int64
+		wantPushes int
+	}{{artifact.MaxSourceBytes + 1, 0}, {artifact.MaxSourceBytes, 1}} {
+		pushes = 0
+		statFile = func(string) (os.FileInfo, error) { return storeSizedInfo{c.size}, nil }
+		var st mirrorHealth
+		var log bytes.Buffer
+		fillMirror("oci://x", sha, path, &st, &log)
+		if pushes != c.wantPushes {
+			t.Errorf("size %d: %d pushes, want %d (log %q)", c.size, pushes, c.wantPushes, log.String())
+		}
+		if c.wantPushes == 0 && (st.pushSkipped != 1 || !strings.Contains(log.String(), "not stored")) {
+			t.Errorf("oversize skip not recorded: %+v %q", st, log.String())
+		}
+	}
+}
+
+// The pusher's two early failures, as values: a bad ref is an error (not a nil
+// client), and a failed existence check pushes NOTHING (no PUT, no POST).
+func TestSourcePusherEarlyFailuresPushNothing(t *testing.T) {
+	data := []byte("y")
+	sha := osrcSHA(data)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("a bad ref panicked instead of returning an error: %v", r)
+			}
+		}()
+		if err := sourcePusher("https://not-oci/x", sha, data); err == nil || !strings.Contains(err.Error(), "oci") {
+			t.Errorf("bad ref: err %v", err)
+		}
+	}()
+
+	var writes atomic.Int32
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			writes.Add(1)
+		}
+		w.WriteHeader(500)
+	}))
+	defer front.Close()
+	err := sourcePusher("oci://"+strings.TrimPrefix(front.URL, "http://")+"/go-zpkg/artifacts", sha, data)
+	if err == nil || writes.Load() != 0 {
+		t.Errorf("existence check failed: err %v, %d write requests", err, writes.Load())
+	}
+}

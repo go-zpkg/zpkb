@@ -101,6 +101,7 @@ func installSourceMirror(base string, stderr io.Writer, strict bool) error {
 // rest of the run: a down registry must not fail the build, nor cost a timeout
 // per source.
 func storeReader(base string, stderr io.Writer) func(string) (string, error) {
+	// (createStoreTemp is a seam so a test can make the write or the close fail.)
 	var down bool
 	return func(sha string) (string, error) {
 		if down {
@@ -115,7 +116,7 @@ func storeReader(base string, stderr io.Writer) func(string) (string, error) {
 			fmt.Fprintf(stderr, "source store: UNREACHABLE reading %s: %v (downloading from upstream; the store is skipped for the rest of this run)\n", sha, err)
 			return "", nil
 		}
-		f, err := os.CreateTemp("", "zpkb-store-*")
+		f, err := createStoreTemp()
 		if err != nil {
 			return "", err
 		}
@@ -128,6 +129,17 @@ func storeReader(base string, stderr io.Writer) func(string) (string, error) {
 		fmt.Fprintf(stderr, "source store: hit %s (%d KiB)\n", sha, len(data)/1024)
 		return f.Name(), nil
 	}
+}
+
+// storeTemp is the file a store hit is written to.
+type storeTemp interface {
+	io.WriteCloser
+	Name() string
+}
+
+// createStoreTemp is a seam over os.CreateTemp.
+var createStoreTemp = func() (storeTemp, error) {
+	return os.CreateTemp("", "zpkb-store-*")
 }
 
 // pinChecker is the consuming half of the source mirror: it asks what this URL

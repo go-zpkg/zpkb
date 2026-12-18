@@ -197,10 +197,13 @@ func overStoreBound(fi os.FileInfo, err error) bool {
 	return err == nil && fi.Size() > artifact.MaxSourceBytes
 }
 
+// statFile is a seam over os.Stat, so a test can report a size too big to write.
+var statFile = os.Stat
+
 // fillMirror pushes the file at path, already verified to hash to sha, to the
 // source store `to`. Never fails the run.
 func fillMirror(to, sha, path string, st *mirrorHealth, stderr io.Writer) {
-	fi, err := os.Stat(path)
+	fi, err := statFile(path)
 	if overStoreBound(fi, err) {
 		// PullSource would refuse it, so storing it would only waste the push.
 		st.pushSkipped++
