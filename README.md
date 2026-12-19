@@ -849,8 +849,11 @@ neither. `zpkb sources` fetches
 each digest from the mirror by digest, else from upstream, verifies the
 `sha256` and stores `DIR/sha256/<hex>`; bytes that do not hash to the digest
 are refused (`SOURCE-DIGEST-MISMATCH`), including from a mirror, which is never
-retried against the upstream. When ftp.gnu.org does not answer, `lock -sources`
-may learn the digest of an UNPINNED GNU source from a mirror (`zpkb sources`
+retried against the upstream. Both commands declare the known digest (the
+recipe's `sha256` pin, or the digest the lock recorded) before the download, so
+when ftp.gnu.org does not answer a PINNED GNU source is read from a mirror and
+held to that digest; other bytes stop the command. When ftp.gnu.org does not
+answer, `lock -sources` may learn the digest of an UNPINNED GNU source from a mirror (`zpkb sources`
 reaches the same discovery for a source its lock has no digest for), but only if
 the package has a DECLARED SIGNER (`fetch/gnu-signers.go`: a full 40-hex primary
 fingerprint per package, each taken from the maintainer's release announcement)
