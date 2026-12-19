@@ -31,11 +31,27 @@ import (
 //   - the embedded keyring (gnu-keyring.gpg) hashes to the digest pinned in this
 //     file, so a swapped keyring is refused at load;
 //   - the GNU detached signature of those exact bytes verifies against THAT
-//     signer, judged now: an expired or revoked key, a weak key (DSA, RSA under
-//     2048 bits), a SHA-1/MD5 signature and a signature dated in the future are
-//     all refused. The mirror chooses the .sig it serves, so nothing in it (not
-//     its issuer, not its creation time) is trusted to name the signer or the
-//     clock.
+//     signer. The KEY is judged at the instant the signature says it was made
+//     (user decision 2026-12-19): a key that lapsed AFTER it signed still vouches
+//     for the bytes, a signature dated before the key (or subkey) existed or
+//     after it lapsed is refused. A revocation (key, subkey or user ID) is final
+//     whatever its date. A weak key (DSA, RSA under 2048 bits), a SHA-1/MD5
+//     signature, a signature dated in the future and a signature whose OWN
+//     lifetime has ended are refused. The mirror chooses the .sig it serves, so
+//     its issuer names no signer (only the declared fingerprints do), but its
+//     creation time DOES name the clock for the key's expiry.
+//
+// ⚠ ACCEPTED LIMITS of that decision, stated rather than hidden:
+//   - a key stolen AFTER it lapsed can date a signature inside its validity and
+//     have malicious bytes recorded, until the keyring carries a revocation or
+//     the pin is removed (backdating needs the private key; a mirror alone gains
+//     nothing);
+//   - a signing SUBKEY that signed and then lapsed is refused once the primary
+//     key is refreshed: refreshedClock moves go-crypto's one clock past the lapse
+//     and it answers "key expired". It fails closed. Fixing it needs a verifier
+//     that judges the signature and the key at two clocks, which go-crypto does
+//     not offer; loosening the clock would also loosen revocation, so it is left
+//     (review of #634, F3).
 //
 // Only then does the digest of the bytes reach the sidecar. A plain build never
 // gets this permission: it is granted per URL, by DownloadChecked, for the
@@ -256,6 +272,13 @@ func judgeSignature(s *packet.Signature, now time.Time) error {
 	if s.CreationTime.After(now.Add(time.Hour)) {
 		return fmt.Errorf("the signature is dated %s, in the future", s.CreationTime.UTC().Format(time.RFC3339))
 	}
+	// The signature's OWN lifetime is judged against the present: the decision of
+	// 2026-12-19 covers the KEY's expiry only (review of #634, F2).
+	if s.SigLifetimeSecs != nil && *s.SigLifetimeSecs > 0 &&
+		s.CreationTime.Add(time.Duration(*s.SigLifetimeSecs)*time.Second).Before(now) {
+		return fmt.Errorf("the signature expired: made %s, valid for %d s",
+			s.CreationTime.UTC().Format(time.RFC3339), *s.SigLifetimeSecs)
+	}
 	return nil
 }
 
@@ -272,6 +295,15 @@ func judgeSigner(e *openpgp.Entity, issuer uint64, now time.Time) error {
 	id := e.PrimaryIdentity()
 	if id == nil || id.SelfSignature == nil {
 		return errors.New("the key has no usable self-signature")
+	}
+	// ⛔ A revoked user ID is final too, whatever its date (review of #634, F1):
+	// go-crypto ignores a revocation dated after the clock it is given, and that
+	// clock is now the signature's instant. PrimaryIdentity prefers the identity
+	// with the FEWEST revocations, so this fires only when the best identity the
+	// key has is itself revoked: one old revoked user ID beside a sound one does
+	// not refuse a legitimate key.
+	if len(id.Revocations) > 0 {
+		return errors.New("the key's user ID is revoked")
 	}
 	if e.PrimaryKey.KeyExpired(id.SelfSignature, now) {
 		return errors.New("the key is expired")
