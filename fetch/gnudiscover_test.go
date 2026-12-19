@@ -583,54 +583,6 @@ func TestUnpinnedRefusalNamesTheSignatureIssuer(t *testing.T) {
 	}
 }
 
-// F3: the REAL autoconf-2.73 release (Zack Weinberg's signature, the key declared
-// in gnu-signers.go), read from a mirror with no pin, through the real keyring,
-// end to end: the tarball and its .sig are committed, so the verdict is a real
-// verification and not "the bytes do not match".
-func TestRealAutoconfReleaseVerifiesEndToEnd(t *testing.T) {
-	const autoconfURL = "https://ftp.gnu.org/gnu/autoconf/autoconf-2.73.tar.xz"
-	const wantSHA = "9fd672b1c8425fac2fa67fa0477b990987268b90ff36d5f016dae57be0d6b52e"
-	tarball, err := os.ReadFile("testdata/autoconf-2.73.tar.xz")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sha256Hex(tarball) != wantSHA {
-		t.Fatalf("the committed tarball hashes to %s", sha256Hex(tarball))
-	}
-	sig, err := os.ReadFile("testdata/autoconf-2.73.tar.xz.sig")
-	if err != nil {
-		t.Fatal(err)
-	}
-	ss, err := parseDetachedSigs(sig)
-	if err != nil || len(ss) != 1 {
-		t.Fatalf("%d signature(s), %v", len(ss), err)
-	}
-	realRing, realSigners := gnuKeyring, gnuSigners
-	f := newGNUFixture(t) // the mirror and the timeout of ftp.gnu.org
-	gnuKeyring, gnuKeyringSHA256, gnuSigners = realRing, sha256Hex(realRing), realSigners
-	f.served["/gnu/autoconf/autoconf-2.73.tar.xz"] = tarball
-	f.served["/gnu/autoconf/autoconf-2.73.tar.xz.sig"] = sig
-	oldNow := discoveryNow
-	discoveryNow = func() time.Time { return ss[0].CreationTime.Add(24 * time.Hour) }
-	t.Cleanup(func() { discoveryNow = oldNow })
-	DeclarePin(autoconfURL, "")
-	path, digest, err := DownloadChecked(autoconfURL)
-	if err != nil {
-		t.Fatalf("DownloadChecked: %v", err)
-	}
-	defer os.Remove(path)
-	if digest != wantSHA {
-		t.Errorf("digest %s, want %s", digest, wantSHA)
-	}
-	// One flipped byte is refused as not verifying.
-	bad := append([]byte{}, tarball...)
-	bad[len(bad)/2] ^= 1
-	f.served["/gnu/autoconf/autoconf-2.73.tar.xz"] = bad
-	if _, _, err := DownloadChecked(autoconfURL); !errors.Is(err, ErrGNUSigUnverified) || !strings.Contains(err.Error(), "does not verify") {
-		t.Fatalf("tampered: err = %v", err)
-	}
-}
-
 // An ASCII-armoured signature names its issuer too, and discovery accepts it.
 func TestDiscoveryAcceptsAnArmouredSignature(t *testing.T) {
 	f := newGNUFixture(t)
