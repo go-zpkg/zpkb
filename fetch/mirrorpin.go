@@ -9,8 +9,10 @@ import (
 
 // A GNU mirror may serve a source only when the recipe pins the sha256 of that
 // source: the digest is what makes a host we did not choose safe to read from.
-// The build runner declares each pin here before it fetches (DeclarePin); the
-// download falls back to the mirror chain only for a URL that has one.
+// Every command that knows the digest declares it here before it fetches
+// (DeclarePin): the build runner and `zpkb lock -sources` from the recipe,
+// `zpkb sources` from the lock's sidecar. Without a declared pin a download
+// falls back to the mirror chain only under the signed-discovery grant.
 
 // ErrMirrorDigestMismatch is returned when bytes read from a GNU mirror do not
 // hash to the digest the recipe pins. The bytes are discarded; the next mirror

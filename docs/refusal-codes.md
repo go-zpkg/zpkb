@@ -158,7 +158,10 @@ unpinned GNU source through a mirror, but no signer is declared for that
 package, so nothing says whose signature to trust. The signer is chosen by us in
 `fetch/gnu-signers.go` (a table from the package directory under
 `https://ftp.gnu.org/gnu/` to full 40-hex primary-key fingerprints), never by
-the signature a mirror serves.
+the signature a mirror serves. A source whose recipe pins its `sha256` is never
+refused with this code: the pin is declared before the download and the mirror's
+bytes are held to it (zpkb v0.157.0 and earlier did not declare it when locking,
+and refused pinned sources too).
 
 Fix: add the package with the fingerprint taken from the maintainer's release
 announcement (quote its URL in the comment and the PR), or pin the sha256 in
