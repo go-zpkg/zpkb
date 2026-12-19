@@ -365,6 +365,53 @@ func TestDiscoveryRefusesARevokedSigningSubkey(t *testing.T) {
 	wantRefusal(t, f, "the signing subkey is revoked")
 }
 
+// ⛔ The ACCEPTED LIMIT of the instant-of-signature decision, pinned end to end
+// (review of #634, F3): a signing subkey that signed while valid and then lapsed
+// is refused once the primary key was refreshed, because refreshedClock moves
+// go-crypto's one clock past the lapse. It fails closed, and the message must not
+// blame the mirror.
+func TestDiscoveryRefusesALapsedSubkeyOnceThePrimaryWasRefreshed(t *testing.T) {
+	eachRingMode(t, func(t *testing.T) {
+		past := time.Now().Add(-2 * 365 * 24 * time.Hour)
+		at := func(d time.Duration) *packet.Config {
+			return &packet.Config{Time: func() time.Time { return past.Add(d) }}
+		}
+		e := mustEntity(t, at(0))
+		if err := e.AddSigningSubkey(&packet.Config{Time: func() time.Time { return past }, KeyLifetimeSecs: 3600}); err != nil {
+			t.Fatal(err)
+		}
+		// THE CONTROL: the same key, never refreshed, is accepted.
+		wantAccepted(t, newGNUFixtureWith(t, e, at(30*time.Minute), nil))
+		f := newGNUFixtureWith(t, e, at(30*time.Minute), func(e *openpgp.Entity) {
+			// The primary key is refreshed long after the subkey lapsed.
+			for _, id := range e.Identities {
+				id.SelfSignature.CreationTime = time.Now().Add(-time.Hour)
+				if err := id.SelfSignature.SignUserId(id.UserId.Id, e.PrimaryKey, e.PrivateKey, nil); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+		ss, err := parseDetachedSigs(f.sig)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if *ss[0].IssuerKeyId == e.PrimaryKey.KeyId {
+			t.Fatal("the fixture was signed by the primary key, not by the subkey it is meant to test")
+		}
+		path, _, err := DownloadChecked(gnuTarball)
+		if err == nil {
+			os.Remove(path)
+			t.Fatal("accepted: the refused limit is no longer refused (update the docs if this is deliberate)")
+		}
+		if !errors.Is(err, ErrGNUSigUnverified) || !strings.Contains(err.Error(), "does not verify") {
+			t.Fatalf("err = %v, want GNU-SIG-UNVERIFIED, does not verify", err)
+		}
+		if strings.Contains(err.Error(), "A mirror may be serving") {
+			t.Errorf("the refusal blames the mirror: %v", err)
+		}
+	})
+}
+
 // judgeSigner's remaining refusals, on entities built to carry exactly one defect.
 func TestJudgeSigner(t *testing.T) {
 	past := time.Now().Add(-2 * 365 * 24 * time.Hour)

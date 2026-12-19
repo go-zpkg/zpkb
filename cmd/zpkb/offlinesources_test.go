@@ -70,7 +70,7 @@ func hexN(c string) string { return strings.Repeat(c, 64) }
 // next mirror is NOT tried in its place, so a hostile first mirror cannot make
 // lock fall through to whatever answers next.
 func TestLockSourcesStopsOnAnAuthenticityRefusal(t *testing.T) {
-	for _, refusal := range []error{fetch.ErrGNUSigUnverified, fetch.ErrGNUSignerUnpinned} {
+	for _, refusal := range []error{fetch.ErrGNUSigUnverified, fetch.ErrGNUSignerUnpinned, fetch.ErrMirrorDigestMismatch} {
 		stubRecipes(t, map[string]*pantry.Recipe{
 			"a.org": {Distributable: []any{"https://up/m.tgz", "https://mirror/m.tgz"}}})
 		prev := sourceDownload
@@ -248,7 +248,7 @@ func TestSourceDigestOfRemovesTheTempFile(t *testing.T) {
 		path = p
 		return p, d, err
 	}
-	d, err := sourceDigestOf("u")
+	d, err := sourceDigestOf("u", "")
 	if err != nil || d != osrcSHA([]byte("x")) {
 		t.Fatalf("%q %v", d, err)
 	}

@@ -139,26 +139,48 @@ message says why: no `.sig` on the mirror (or one over 8 KiB), an unreadable
 signature, a keyring that is not the one pinned in code, a signature made by a
 key that is not the package's declared signer (or a signing subkey of it), a
 declared signer absent from the committed GNU keyring (`fetch/gnu-keyring.gpg`),
-a signer or signature the policy refuses (expired now, revoked for any reason,
-RSA under 2048 bits, DSA, a SHA-1 or MD5 digest, a signature dated in the
-future), a source larger than 1 GiB, or a signature that does not verify over
-the bytes received. Expiry is judged at the time of the run, never at the time
-the signature claims. A mirror that answers with such a refusal is not skipped
-for the next one. A plain build never takes this path: it refuses an unpinned
-GNU URL before asking any mirror. `zpkb sources` reaches the same discovery for
-a source its lock has no digest for, so the same refusals apply there.
+a signer or signature the policy refuses (a key or subkey not yet valid, or
+already lapsed, at the instant the signature says it was made; any revocation
+of the key, a subkey or its user ID, whatever its date; RSA under 2048 bits,
+DSA, a SHA-1 or MD5 digest, a signature dated in the future, a signature whose
+own lifetime has ended), a source larger than 1 GiB, or a signature that does
+not verify over the bytes received.
+
+Expiry of the KEY is judged at the signature's instant (user decision
+2026-12-19): a key that lapsed after it signed still vouches for the bytes.
+Everything else is judged now: the signature's own lifetime and its date in the
+future. Limits, stated rather than hidden: a key stolen after it lapsed can
+date a signature inside its validity, until the keyring carries a revocation or
+the pin is removed; a signing subkey that signed and then lapsed is refused
+once the primary key was refreshed (it fails closed; the cause is the key, not
+the mirror, and a retry does not change it); one revoked user ID beside a sound
+one does not refuse the key (current behaviour, under review).
+
+A mirror that answers with such a refusal is not skipped for the next one. A
+plain build never takes this path: it refuses an unpinned GNU URL before asking
+any mirror. `zpkb sources` never reaches this discovery for a pinned source, and
+its lock now always declares the digest it holds the bytes to, so the same
+refusals apply only to `zpkb lock -sources`. `zpkb lock -sources` lists every
+refusal of the pass, then fails.
 
 Fix: run `zpkb lock -sources` from a host that reaches ftp.gnu.org, or pin the
 sha256 in the recipe.
 
 ## GNU-SIGNER-UNPINNED
 
-`zpkb lock -sources` (or `zpkb sources`) would have to discover the digest of an
-unpinned GNU source through a mirror, but no signer is declared for that
-package, so nothing says whose signature to trust. The signer is chosen by us in
+`zpkb lock -sources` would have to discover the digest of an unpinned GNU source
+through a mirror, but no signer is declared for that package, so nothing says
+whose signature to trust. (`zpkb sources` refuses an invalid digest before any
+download, so it does not answer this code now that the lock declares its
+digests.) Corner case: if two recipes share a GNU URL, the first unpinned and
+the second pinned, and ftp.gnu.org is down, the unpinned one is refused with
+this code. It fails closed. The signer is chosen by us in
 `fetch/gnu-signers.go` (a table from the package directory under
 `https://ftp.gnu.org/gnu/` to full 40-hex primary-key fingerprints), never by
-the signature a mirror serves.
+the signature a mirror serves. A source whose recipe pins its `sha256` is never
+refused with this code: the pin is declared before the download and the mirror's
+bytes are held to it (zpkb v0.157.0 and earlier did not declare it when locking,
+and refused pinned sources too).
 
 Fix: add the package with the fingerprint taken from the maintainer's release
 announcement (quote its URL in the comment and the PR), or pin the sha256 in

@@ -17,10 +17,25 @@ import (
 // a test cannot let run free.
 var sourceDownload = fetch.DownloadChecked
 
-// sourceDigestOf downloads url and returns the sha256 of what arrived. The
-// bytes are not kept: `zpkb sources` stores them, by digest, outside the sandbox.
-func sourceDigestOf(url string) (string, error) {
-	path, digest, err := sourceDownload(url)
+// sourceDeclarePin is a seam over the fetcher's pin table.
+var sourceDeclarePin = fetch.DeclarePin
+
+// downloadPinned downloads url after telling the fetcher the sha256 it is known
+// by: the recipe's pin at lock time, the lock's digest in `zpkb sources`. The
+// fetcher needs it BEFORE the download: a GNU source read from a mirror is
+// accepted on that digest, and without one it is accepted only on the signature
+// of a declared signer. An empty pin clears any earlier one, so a recipe that
+// pins nothing never inherits the pin of another.
+func downloadPinned(url, pin string) (path, digest string, err error) {
+	sourceDeclarePin(url, pin)
+	return sourceDownload(url)
+}
+
+// sourceDigestOf downloads url, pinned to pin when it is not empty, and returns
+// the sha256 of what arrived. The bytes are not kept: `zpkb sources` stores
+// them, by digest, outside the sandbox.
+func sourceDigestOf(url, pin string) (string, error) {
+	path, digest, err := downloadPinned(url, pin)
 	if err != nil {
 		return "", err
 	}
@@ -65,13 +80,13 @@ func lockSources(set *logical.Set, overlayDir, pantryDir, osn, arch string, pins
 	lk := sourcelock.Lock{Git: map[string][]string{}, None: map[string]bool{}}
 	seen := map[string]string{}
 	var refusals []error
-	digest := func(url string) (string, error) {
-		if d, ok := seen[url]; ok {
+	digest := func(u build.SourceURL) (string, error) {
+		if d, ok := seen[u.URL]; ok {
 			return d, nil
 		}
-		d, err := sourceDigestOf(url)
+		d, err := sourceDigestOf(u.URL, u.SHA256)
 		if err == nil {
-			seen[url] = d
+			seen[u.URL] = d
 		}
 		return d, err
 	}
@@ -101,7 +116,7 @@ func lockSources(set *logical.Set, overlayDir, pantryDir, osn, arch string, pins
 				// An earlier mirror answered (or refused the source itself); this
 				// one stands in for it and is not tried.
 			default:
-				d, err := digest(u.URL)
+				d, err := digest(u)
 				if err == nil {
 					err = checkDeclared(u, d)
 				}
@@ -109,7 +124,7 @@ func lockSources(set *logical.Set, overlayDir, pantryDir, osn, arch string, pins
 				case err == nil:
 					lk.Sources = append(lk.Sources, sourcelock.Source{Project: p.Project, SHA256: d, URL: u.URL})
 					mirrorDone = mirrorDone || u.Mirror
-				case u.Mirror && !errors.Is(err, fetch.ErrGNUSigUnverified) && !errors.Is(err, fetch.ErrGNUSignerUnpinned):
+				case u.Mirror && !errors.Is(err, fetch.ErrGNUSigUnverified) && !errors.Is(err, fetch.ErrGNUSignerUnpinned) && !errors.Is(err, fetch.ErrMirrorDigestMismatch):
 					// A refusal of the SOURCE's authenticity is not an outage: the next
 					// mirror must not be tried in its place.
 					mirrorErr = err

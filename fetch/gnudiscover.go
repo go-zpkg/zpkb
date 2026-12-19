@@ -35,7 +35,7 @@ import (
 //     (user decision 2026-12-19): a key that lapsed AFTER it signed still vouches
 //     for the bytes, a signature dated before the key (or subkey) existed or
 //     after it lapsed is refused. A revocation (key, subkey or user ID) is final
-//     whatever its date. A weak key (DSA, RSA under 2048 bits), a SHA-1/MD5
+//     whatever its date, except one revoked user ID beside a sound one (below). A weak key (DSA, RSA under 2048 bits), a SHA-1/MD5
 //     signature, a signature dated in the future and a signature whose OWN
 //     lifetime has ended are refused. The mirror chooses the .sig it serves, so
 //     its issuer names no signer (only the declared fingerprints do), but its
@@ -48,10 +48,15 @@ import (
 //     nothing);
 //   - a signing SUBKEY that signed and then lapsed is refused once the primary
 //     key is refreshed: refreshedClock moves go-crypto's one clock past the lapse
-//     and it answers "key expired". It fails closed. Fixing it needs a verifier
-//     that judges the signature and the key at two clocks, which go-crypto does
-//     not offer; loosening the clock would also loosen revocation, so it is left
-//     (review of #634, F3).
+//     and it answers "key expired". It fails closed. go-crypto CAN verify without
+//     a clock (Signature.PrepareVerify, PublicKey.VerifySignature), but that route
+//     would have to repeat checkMessageSignatureDetails by hand (critical
+//     notations, self-signature expiry, binding signature, cross-signature) and
+//     keep revocation exactly as strict; it was judged not worth that surface for
+//     a rare case that fails closed (review of #634, F3). A test pins the refusal.
+//     The refusal is the KEY's, not the mirror's: retrying does not change it.
+//   - one revoked user ID beside a sound one is accepted (the primary identity is
+//     the one with the fewest revocations): current behaviour, under review.
 //
 // Only then does the digest of the bytes reach the sidecar. A plain build never
 // gets this permission: it is granted per URL, by DownloadChecked, for the
@@ -232,7 +237,7 @@ func checkOverFile(path, url string, sig []byte, ring openpgp.EntityList, now ti
 	}
 	if err != nil {
 		return gnuSigRefusal(url, "the signature does not verify over those bytes ("+err.Error()+")",
-			"A mirror may be serving other bytes: retry, or run from a host that reaches ftp.gnu.org")
+			"Read the cause above: other bytes (retry, or run from a host that reaches ftp.gnu.org) or a key judged expired at the check (a signing subkey that lapsed after it signed, once the primary key was refreshed; it fails closed and retrying does not change it)")
 	}
 	return nil
 }
@@ -262,7 +267,8 @@ func ownsKey(e *openpgp.Entity, id uint64) bool {
 
 // judgeSignature refuses what the signature itself states that a verifier must
 // not accept: a digest that is not collision resistant, or a creation time in
-// the future (an hour of clock skew is allowed).
+// the future (an hour of clock skew is allowed), or whose OWN lifetime (the
+// signature expiration time subpacket) has ended before now.
 func judgeSignature(s *packet.Signature, now time.Time) error {
 	switch s.Hash {
 	case crypto.SHA224, crypto.SHA256, crypto.SHA384, crypto.SHA512, crypto.SHA3_256, crypto.SHA3_512:
@@ -288,7 +294,7 @@ func judgeSignature(s *packet.Signature, now time.Time) error {
 // a key that lapsed after it signed still vouches for it, and a signature made
 // after the lapse is refused), a revocation of any reason and any date is
 // final, and a key a modern verifier would not take is refused.
-func judgeSigner(e *openpgp.Entity, issuer uint64, now time.Time) error {
+func judgeSigner(e *openpgp.Entity, issuer uint64, at time.Time) error {
 	if len(e.Revocations) > 0 {
 		return errors.New("the key is revoked")
 	}
@@ -305,7 +311,7 @@ func judgeSigner(e *openpgp.Entity, issuer uint64, now time.Time) error {
 	if len(id.Revocations) > 0 {
 		return errors.New("the key's user ID is revoked")
 	}
-	if e.PrimaryKey.KeyExpired(id.SelfSignature, now) {
+	if e.PrimaryKey.KeyExpired(id.SelfSignature, at) {
 		return errors.New("the key is expired")
 	}
 	if err := strongKey(e.PrimaryKey); err != nil {
@@ -333,7 +339,7 @@ func judgeSigner(e *openpgp.Entity, issuer uint64, now time.Time) error {
 		switch {
 		case len(sk.Revocations) > 0:
 			return errors.New("the signing subkey is revoked")
-		case sk.PublicKey.KeyExpired(sk.Sig, now):
+		case sk.PublicKey.KeyExpired(sk.Sig, at):
 			return errors.New("the signing subkey is expired")
 		case !sk.Sig.FlagsValid || !sk.Sig.FlagSign:
 			return errors.New("the subkey is not a signing subkey")

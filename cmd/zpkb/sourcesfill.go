@@ -173,7 +173,7 @@ func fillOneTo(dir, sha, url, from, to string, st *mirrorHealth, stderr io.Write
 			fmt.Fprintf(stderr, "sources: WARNING source mirror %s is unreadable (%v); trying the upstream, here and for the rest of this run\n", from, err)
 		}
 	}
-	path, got, err := sourceDownload(url)
+	path, got, err := downloadPinned(url, sha)
 	if err != nil {
 		return err
 	}
