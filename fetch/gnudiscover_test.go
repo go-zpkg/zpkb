@@ -244,7 +244,7 @@ func TestDiscoveryRefusesGarbageAndOversizeSignatures(t *testing.T) {
 	}
 }
 
-// The policy is judged NOW, whatever the signature says about its own time.
+// Key expiry is judged at the signature's time; a revocation is final at any date.
 func TestDiscoveryPolicy(t *testing.T) {
 	past := time.Now().Add(-2 * 365 * 24 * time.Hour)
 	day := int64(24 * 60 * 60)
@@ -254,10 +254,12 @@ func TestDiscoveryPolicy(t *testing.T) {
 		mutate func(*openpgp.Entity)
 		want   string // "" = accepted
 	}{
-		"expired key, backdated signature": {
+		// User decision 2026-12-19: expiry is judged at the signature's time. A key
+		// that lapsed AFTER it signed still vouches; one that signed after the
+		// lapse does not.
+		"signed before the key expired, checked after": {
 			entity: &packet.Config{Time: func() time.Time { return past }, KeyLifetimeSecs: uint32(day)},
 			sign:   &packet.Config{Time: func() time.Time { return past.Add(time.Hour) }},
-			want:   "the key is expired",
 		},
 		"revoked, no reason":   {mutate: revoker(packet.NoReason), want: "the key is revoked"},
 		"revoked, superseded":  {mutate: revoker(packet.KeySuperseded), want: "the key is revoked"},
@@ -298,6 +300,26 @@ func TestJudgeSignatureDigest(t *testing.T) {
 		if err := judgeSignature(&packet.Signature{Hash: h, CreationTime: now}, now); err != nil {
 			t.Errorf("%v refused: %v", h, err)
 		}
+	}
+}
+
+// go-crypto will not make a signature after its key's expiry, so the rule is
+// judged directly: the instant given is the signature's creation time.
+func TestJudgeSignerExpiryIsJudgedAtTheSignatureTime(t *testing.T) {
+	past := time.Now().Add(-2 * 365 * 24 * time.Hour)
+	e := mustEntity(t, &packet.Config{Time: func() time.Time { return past }, KeyLifetimeSecs: 24 * 60 * 60})
+	id := e.PrimaryKey.KeyId
+	if err := judgeSigner(e, id, past.Add(time.Hour)); err != nil {
+		t.Errorf("signed before the expiry: refused: %v", err)
+	}
+	if err := judgeSigner(e, id, past.Add(48*time.Hour)); err == nil || !strings.Contains(err.Error(), "the key is expired") {
+		t.Errorf("signed after the expiry: err = %v, want the key is expired", err)
+	}
+	// A revocation is final whatever its date, even one made after the signature.
+	r := mustEntity(t, &packet.Config{Time: func() time.Time { return past }})
+	revoker(packet.KeyRetired)(r)
+	if err := judgeSigner(r, r.PrimaryKey.KeyId, past.Add(time.Hour)); err == nil || !strings.Contains(err.Error(), "the key is revoked") {
+		t.Errorf("revoked later than the signature: err = %v, want revoked", err)
 	}
 }
 

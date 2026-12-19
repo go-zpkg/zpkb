@@ -69,8 +69,8 @@ var gnuKeyring []byte
 // bytes came from. A test substitutes it together with gnuKeyring.
 var gnuKeyringSHA256 = "4ca09b53f83528ed6b73d2e212f03f659fedc7e16da6369f0ae7b6da5c0acf82"
 
-// discoveryNow is the clock a discovery judges keys by: NOW, never a time the
-// signature states.
+// discoveryNow is the present: it bounds a signature dated in the future and
+// caps a key refresh. Key expiry is judged at the signature's own creation time.
 var discoveryNow = time.Now
 
 var (
@@ -145,6 +145,7 @@ func verifyDiscovered(path, url string) error {
 		return gnuSigRefusal(url, err.Error(), retry)
 	}
 	now := discoveryNow()
+	signedAt := time.Time{}
 
 	// Only the entity of a DECLARED fingerprint is loaded (readKeyring narrows
 	// to it when the whole ring does not parse, which the real one does not), and
@@ -168,12 +169,19 @@ func verifyDiscovered(path, url string) error {
 				"gnu/%s (%s) nor a subkey of one%s", issuer, pkg, strings.Join(fprs, ", "), detail),
 				"If the maintainer changed, update gnuSigners from the release announcement")
 		}
-		if err := judgeSigner(e, issuer, now); err != nil {
+		// The key is judged at the instant THIS signature was made.
+		if err := judgeSigner(e, issuer, s.CreationTime); err != nil {
 			return gnuSigRefusal(url, "the signer "+fpr+" is refused: "+err.Error(), retry)
+		}
+		if s.CreationTime.After(signedAt) {
+			signedAt = s.CreationTime
 		}
 		ring = append(ring, e)
 	}
-	return checkOverFile(path, url, sig, ring, now)
+	// The verifier judges the data signature and the key's self-signatures at one
+	// clock: the signature's instant, moved later when the key was refreshed
+	// since (refreshedClock, go-zpkg/zpkb#512).
+	return checkOverFile(path, url, sig, ring, refreshedClock(signedAt, sig, ring, now))
 }
 
 // declaredOwner is the entity, among the declared fingerprints, that owns the
@@ -251,9 +259,11 @@ func judgeSignature(s *packet.Signature, now time.Time) error {
 	return nil
 }
 
-// judgeSigner judges, at now, the key that made the signature: the pinned primary
-// itself, or a valid signing subkey of it. Expiry is judged at NOW (the time a
-// signature states is the mirror's to choose), a revocation of any reason is
+// judgeSigner judges, at the instant at (the signature's creation time), the key
+// that made the signature: the pinned primary itself, or a valid signing subkey
+// of it. Expiry is judged at the signature's instant (user decision 2026-12-19:
+// a key that lapsed after it signed still vouches for it, and a signature made
+// after the lapse is refused), a revocation of any reason and any date is
 // final, and a key a modern verifier would not take is refused.
 func judgeSigner(e *openpgp.Entity, issuer uint64, now time.Time) error {
 	if len(e.Revocations) > 0 {
