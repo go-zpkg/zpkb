@@ -130,7 +130,7 @@ func verifyDiscovered(path, url string) error {
 	pkg := gnuPackage(url)
 	fprs := gnuSigners[pkg]
 	if len(fprs) == 0 {
-		return gnuSignerUnpinned(url, pkg)
+		return gnuSignerUnpinned(url, pkg, signerSeen(url))
 	}
 	if got := keyringDigest(); got != gnuKeyringSHA256 {
 		return gnuSigRefusal(url, "the embedded GNU keyring hashes to "+got+", not the "+gnuKeyringSHA256+
@@ -140,20 +140,46 @@ func verifyDiscovered(path, url string) error {
 	if err != nil {
 		return gnuSigRefusal(url, "no detached signature could be read ("+err.Error()+")", retry)
 	}
-	s, err := parseDetachedSig(sig)
+	sigs, err := parseDetachedSigs(sig)
 	if err != nil {
 		return gnuSigRefusal(url, err.Error(), retry)
 	}
 	now := discoveryNow()
-	if err := judgeSignature(s, now); err != nil {
-		return gnuSigRefusal(url, err.Error(), retry)
-	}
 
 	// Only the entity of a DECLARED fingerprint is loaded (readKeyring narrows
 	// to it when the whole ring does not parse, which the real one does not), and
 	// it alone is handed to the verifier: no other key, and no other key's
-	// subkey, can be the signer.
-	issuer := *s.IssuerKeyId
+	// subkey, can be the signer. EVERY signature packet of the file is judged
+	// and must be by such a signer: the verifier is free to act on any of them,
+	// so a first packet that is sound must not vouch for a second that is not.
+	var ring openpgp.EntityList
+	for _, s := range sigs {
+		if err := judgeSignature(s, now); err != nil {
+			return gnuSigRefusal(url, err.Error(), retry)
+		}
+		issuer := *s.IssuerKeyId
+		e, fpr, err := declaredOwner(fprs, issuer)
+		if e == nil {
+			detail := ""
+			if err != nil {
+				detail = "; " + err.Error()
+			}
+			return gnuSigRefusal(url, fmt.Sprintf("the signature was made by key %016X, which is neither a declared signer of "+
+				"gnu/%s (%s) nor a subkey of one%s", issuer, pkg, strings.Join(fprs, ", "), detail),
+				"If the maintainer changed, update gnuSigners from the release announcement")
+		}
+		if err := judgeSigner(e, issuer, now); err != nil {
+			return gnuSigRefusal(url, "the signer "+fpr+" is refused: "+err.Error(), retry)
+		}
+		ring = append(ring, e)
+	}
+	return checkOverFile(path, url, sig, ring, now)
+}
+
+// declaredOwner is the entity, among the declared fingerprints, that owns the
+// key id (as its primary or one of its subkeys), with the fingerprint it was
+// declared under. When none does, the last keyring read error, if any.
+func declaredOwner(fprs []string, issuer uint64) (*openpgp.Entity, string, error) {
 	var readErr error
 	for _, fpr := range fprs {
 		keys, _, err := readKeyring(gnuKeyring, fpr)
@@ -161,22 +187,11 @@ func verifyDiscovered(path, url string) error {
 			readErr = err
 			continue
 		}
-		e := entityByFingerprint(keys, fpr)
-		if e == nil || !ownsKey(e, issuer) {
-			continue
+		if e := entityByFingerprint(keys, fpr); e != nil && ownsKey(e, issuer) {
+			return e, fpr, nil
 		}
-		if err := judgeSigner(e, issuer, now); err != nil {
-			return gnuSigRefusal(url, "the signer "+fpr+" is refused: "+err.Error(), retry)
-		}
-		return checkOverFile(path, url, sig, openpgp.EntityList{e}, now)
 	}
-	detail := ""
-	if readErr != nil {
-		detail = "; " + readErr.Error()
-	}
-	return gnuSigRefusal(url, fmt.Sprintf("the signature was made by key %016X, which is neither a declared signer of "+
-		"gnu/%s (%s) nor a subkey of one%s", issuer, pkg, strings.Join(fprs, ", "), detail),
-		"If the maintainer changed, update gnuSigners from the release announcement")
+	return nil, "", readErr
 }
 
 func checkOverFile(path, url string, sig []byte, ring openpgp.EntityList, now time.Time) error {
@@ -255,7 +270,16 @@ func judgeSigner(e *openpgp.Entity, issuer uint64, now time.Time) error {
 		return err
 	}
 	if e.PrimaryKey.KeyId == issuer {
-		if id.SelfSignature.FlagsValid && !id.SelfSignature.FlagSign {
+		// A self-signature with no key-flags subpacket grants nothing: RFC 4880
+		// section 5.2.3.21 says "If a list is shorter than an implementation
+		// expects, the unstated flags are considered to be zero", and states no
+		// default for a missing list. The sign bit is 0x02 (the same section).
+		// gpg's habit of reading a flagless key as sign-capable has no line behind
+		// it, so it is not followed here (see fetch/sigalgo.go).
+		if !id.SelfSignature.FlagsValid {
+			return errors.New("the primary key states no key flags, and unstated flags are zero (RFC 4880 5.2.3.21)")
+		}
+		if !id.SelfSignature.FlagSign {
 			return errors.New("the primary key is not allowed to sign")
 		}
 		return nil
@@ -292,9 +316,10 @@ func strongKey(k *packet.PublicKey) error {
 	return nil
 }
 
-// parseDetachedSig is the first signature packet of a binary or ASCII-armoured
-// detached signature, which must name an issuer key id.
-func parseDetachedSig(sig []byte) (*packet.Signature, error) {
+// parseDetachedSigs is EVERY signature packet of a binary or ASCII-armoured
+// detached signature, each of which must name an issuer key id. A verifier
+// may act on any one of them, so a caller judges all and not the first.
+func parseDetachedSigs(sig []byte) ([]*packet.Signature, error) {
 	var body io.Reader = bytes.NewReader(sig)
 	why := errors.New("the file holds no OpenPGP signature packet")
 	if bytes.Contains(sig, []byte("-----BEGIN PGP SIGNATURE-----")) {
@@ -307,17 +332,21 @@ func parseDetachedSig(sig []byte) (*packet.Signature, error) {
 		}
 	}
 	r := packet.NewReader(body)
+	var sigs []*packet.Signature
 	for {
 		p, err := r.Next()
 		if err != nil {
 			break
 		}
 		if s, ok := p.(*packet.Signature); ok {
-			if s.IssuerKeyId != nil {
-				return s, nil
+			if s.IssuerKeyId == nil {
+				return nil, errors.New("a signature names no issuer key id")
 			}
-			why = errors.New("the signature names no issuer key id")
+			sigs = append(sigs, s)
 		}
 	}
-	return nil, why
+	if len(sigs) == 0 {
+		return nil, why
+	}
+	return sigs, nil
 }
