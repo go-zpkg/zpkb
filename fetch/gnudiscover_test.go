@@ -122,7 +122,20 @@ func sha256Hex(b []byte) string {
 
 func wantRefusal(t *testing.T, f *gnuFixture, want string) {
 	t.Helper()
-	path, digest, err := DownloadChecked(gnuTarball)
+	// A panic is reported as an assertion, so a guard whose removal crashes the
+	// code after it is still held by a test that says what the guard is for.
+	var (
+		path, digest string
+		err          error
+	)
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Fatalf("PANIC instead of a refusal mentioning %q: %v", want, r)
+			}
+		}()
+		path, digest, err = DownloadChecked(gnuTarball)
+	}()
 	if err == nil {
 		os.Remove(path)
 		t.Fatalf("accepted, want a refusal mentioning %q", want)
