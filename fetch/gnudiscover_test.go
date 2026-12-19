@@ -317,11 +317,11 @@ func TestDiscoveryAcceptsASigningSubkeyOfTheDeclaredKey(t *testing.T) {
 			t.Fatal(err)
 		}
 		f := newGNUFixtureWith(t, e, nil, nil)
-		s, err := parseDetachedSig(f.sig)
+		ss, err := parseDetachedSigs(f.sig)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if *s.IssuerKeyId == e.PrimaryKey.KeyId {
+		if *ss[0].IssuerKeyId == e.PrimaryKey.KeyId {
 			t.Fatal("the fixture was signed by the primary key, not by the subkey it is meant to test")
 		}
 		wantAccepted(t, f)
@@ -485,12 +485,101 @@ func TestParseDetachedSigRefusals(t *testing.T) {
 		"garbage":    {[]byte("not a signature"), "no OpenPGP signature packet"},
 		"bad armour": {[]byte("-----BEGIN PGP SIGNATURE-----"), "armour"},
 		"no issuer":  {noIssuer, "no issuer key id"},
+		// A valid-looking packet with an issuer is not enough: a LATER packet
+		// without one is refused too, whatever the first said.
+		"second has no issuer": {append(append([]byte{}, mustSigPacket(t)...), noIssuer...), "no issuer key id"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			if _, err := parseDetachedSig(tc.sig); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if _, err := parseDetachedSigs(tc.sig); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// mustSigPacket is one real binary signature packet by a throwaway key.
+func mustSigPacket(t *testing.T) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	if err := openpgp.DetachSign(&b, mustEntity(t, nil), strings.NewReader("x"), nil); err != nil {
+		t.Fatal(err)
+	}
+	return b.Bytes()
+}
+
+// F1 of the zpkb#632 review: the verifier may act on ANY signature packet of the
+// file, so every one is judged. A sound first packet must not vouch for a
+// second made by a key that is not a declared signer, in either order.
+func TestDiscoveryJudgesEverySignaturePacket(t *testing.T) {
+	eachRingMode(t, func(t *testing.T) {
+		f := newGNUFixture(t)
+		stranger := mustEntity(t, nil)
+		bad := f.sign(t, stranger, f.tarball, nil)
+		good := f.sig
+		both := func(a, b []byte) []byte { return append(append([]byte{}, a...), b...) }
+		for name, sig := range map[string][]byte{"good then stranger": both(good, bad), "stranger then good": both(bad, good)} {
+			t.Run(name, func(t *testing.T) {
+				f.served["/gnu/grep/grep-3.12.tar.gz.sig"] = sig
+				wantRefusal(t, f, "neither a declared signer")
+			})
+		}
+		// Two sound signatures by the declared signer are accepted.
+		f.served["/gnu/grep/grep-3.12.tar.gz.sig"] = both(good, f.sign(t, f.signer, f.tarball, nil))
+		wantAccepted(t, f)
+	})
+}
+
+// Each packet's own defects are judged too: a second signature dated in the
+// future is refused although the first is sound.
+func TestDiscoveryJudgesTheSecondPacketsDate(t *testing.T) {
+	f := newGNUFixture(t)
+	future := f.sign(t, f.signer, f.tarball, &packet.Config{Time: func() time.Time { return time.Now().Add(48 * time.Hour) }})
+	f.served["/gnu/grep/grep-3.12.tar.gz.sig"] = append(append([]byte{}, f.sig...), future...)
+	wantRefusal(t, f, "in the future")
+}
+
+// F1, second half: a primary key whose self-signature carries no key-flags
+// subpacket is refused as a signer. RFC 4880 section 5.2.3.21 (opened
+// 2026-12-18): "If a list is shorter than an implementation expects, the
+// unstated flags are considered to be zero", and no default is stated for a
+// missing list, so a flagless key is granted no sign bit.
+func TestJudgeSignerRefusesAPrimaryWithoutKeyFlags(t *testing.T) {
+	e := mustEntity(t, nil)
+	for _, id := range e.Identities {
+		id.SelfSignature.FlagsValid = false
+	}
+	err := judgeSigner(e, e.PrimaryKey.KeyId, time.Now().Add(time.Minute))
+	if err == nil || !strings.Contains(err.Error(), "no key flags") {
+		t.Fatalf("err = %v, want a refusal naming the missing key flags", err)
+	}
+}
+
+// The refusal for a package with no declared signer names who the .sig says
+// signed it, so the release announcement can be found; it declares nothing.
+func TestUnpinnedRefusalNamesTheSignatureIssuer(t *testing.T) {
+	f := newGNUFixture(t)
+	gnuSigners = map[string][]string{}
+	_, _, err := DownloadChecked(gnuTarball)
+	if !errors.Is(err, ErrGNUSignerUnpinned) {
+		t.Fatalf("err = %v, want ErrGNUSignerUnpinned", err)
+	}
+	ss, perr := parseDetachedSigs(f.sig)
+	if perr != nil {
+		t.Fatal(perr)
+	}
+	if want := fmt.Sprintf("key id %016X", *ss[0].IssuerKeyId); !strings.Contains(err.Error(), want) {
+		t.Errorf("err = %v, want it to name %s", err, want)
+	}
+	// An unreadable .sig leaves the message without that clause, and still refuses.
+	delete(f.served, "/gnu/grep/grep-3.12.tar.gz.sig")
+	_, _, err = DownloadChecked(gnuTarball)
+	if !errors.Is(err, ErrGNUSignerUnpinned) || strings.Contains(err.Error(), "its .sig names") {
+		t.Fatalf("err = %v", err)
+	}
+	f.served["/gnu/grep/grep-3.12.tar.gz.sig"] = []byte("not a signature")
+	_, _, err = DownloadChecked(gnuTarball)
+	if !errors.Is(err, ErrGNUSignerUnpinned) || strings.Contains(err.Error(), "its .sig names") {
+		t.Fatalf("err = %v", err)
 	}
 }
 
@@ -501,12 +590,12 @@ func TestDiscoveryAcceptsAnArmouredSignature(t *testing.T) {
 	if err := openpgp.ArmoredDetachSign(&armoured, f.signer, bytes.NewReader(f.tarball), nil); err != nil {
 		t.Fatal(err)
 	}
-	s, err := parseDetachedSig(armoured.Bytes())
-	if err != nil {
-		t.Fatalf("parseDetachedSig: %v", err)
+	ss, err := parseDetachedSigs(armoured.Bytes())
+	if err != nil || len(ss) != 1 {
+		t.Fatalf("parseDetachedSigs: %d signature(s), %v", len(ss), err)
 	}
-	if *s.IssuerKeyId != f.signer.PrimaryKey.KeyId {
-		t.Errorf("issuer %016X, want %016X", *s.IssuerKeyId, f.signer.PrimaryKey.KeyId)
+	if *ss[0].IssuerKeyId != f.signer.PrimaryKey.KeyId {
+		t.Errorf("issuer %016X, want %016X", *ss[0].IssuerKeyId, f.signer.PrimaryKey.KeyId)
 	}
 	f.served["/gnu/grep/grep-3.12.tar.gz.sig"] = armoured.Bytes()
 	wantAccepted(t, f)
@@ -531,10 +620,11 @@ func TestRealKeyringAndRealSignature(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, err := parseDetachedSig(real)
-	if err != nil {
-		t.Fatal(err)
+	ss, err := parseDetachedSigs(real)
+	if err != nil || len(ss) != 1 {
+		t.Fatalf("%d signature(s), %v", len(ss), err)
 	}
+	s := ss[0]
 	if got := fmt.Sprintf("%016X", *s.IssuerKeyId); got != "7FD9FCCB000BEEEE" {
 		t.Fatalf("issuer %s", got)
 	}
