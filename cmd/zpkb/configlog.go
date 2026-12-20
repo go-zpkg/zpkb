@@ -307,6 +307,9 @@ func extractConfigLogFailure(data []byte, lim configLogLimits) (section string, 
 	for len(body) > 0 && strings.TrimSpace(body[len(body)-1]) == "" {
 		body = body[:len(body)-1]
 	}
+	if len(body) == 0 {
+		return "", trailerFound
+	}
 	errIdx := -1
 	for i := len(body) - 1; i >= 0; i-- {
 		if configErrorRe.MatchString(body[i]) {
