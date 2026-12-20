@@ -142,7 +142,10 @@ func findConfigLogs(root string, lim configLogLimits) (found []configLogFile, wa
 	}
 	dirs := 0
 	var firstErr error
-	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
+	// WalkDir's own result is nil here: the callback returns nothing but nil and
+	// SkipAll (which WalkDir turns into nil), and every read error reaches the
+	// callback as werr, where it is recorded in firstErr.
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, werr error) error {
 		if werr != nil {
 			if firstErr == nil {
 				firstErr = werr
@@ -175,9 +178,6 @@ func findConfigLogs(root string, lim configLogLimits) (found []configLogFile, wa
 		}
 		return nil
 	})
-	if walkErr != nil && firstErr == nil {
-		firstErr = walkErr
-	}
 	sortNewestFirst(found)
 	if len(found) > lim.MaxFiles {
 		found = found[:lim.MaxFiles]
@@ -216,10 +216,8 @@ func describeConfigLog(root string, c configLogFile, lim configLogLimits) string
 	if section == "" {
 		b.WriteString("(nothing to show: the file is empty or holds no printable text)\n")
 	} else {
+		// extractConfigLogFailure ends every non-empty section with a newline
 		b.WriteString(section)
-		if !strings.HasSuffix(section, "\n") {
-			b.WriteByte('\n')
-		}
 	}
 	if !trailer {
 		fmt.Fprintf(&b, "--- no `## Cache variables. ##` dump found in the last %d bytes: this is the end of what was read ---\n", lim.MaxRead)
@@ -344,10 +342,8 @@ func extractConfigLogFailure(data []byte, lim configLogLimits) (section string, 
 		if tail >= lim.MaxLines {
 			tail = lim.MaxLines - 1
 		}
+		// tail <= MaxLines-1, so head is never negative
 		head := lim.MaxLines - tail - 1
-		if head < 0 {
-			head = 0
-		}
 		omitted := len(sel) - head - tail
 		kept := append([]string{}, sel[:head]...)
 		kept = append(kept, fmt.Sprintf("[… %d lines omitted …]", omitted))
