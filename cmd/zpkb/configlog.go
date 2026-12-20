@@ -123,6 +123,9 @@ type configLogFile struct {
 	mod  time.Time
 }
 
+// The stat of an entry goes through dirEntryInfo (test.go), a seam, so a test
+// can make it fail: the file vanishing between the directory read and the stat.
+
 // findConfigLogs walks root for regular files named config.log and returns the
 // newest lim.MaxFiles. A tree that is not there is not an error: there is
 // nothing to say. Symlinks are never followed (WalkDir does not, and a symlink
@@ -144,9 +147,7 @@ func findConfigLogs(root string, lim configLogLimits) (found []configLogFile, wa
 			if firstErr == nil {
 				firstErr = werr
 			}
-			if d != nil && d.IsDir() {
-				return fs.SkipDir
-			}
+			// WalkDir carries on after a nil return, with the rest of the tree.
 			return nil
 		}
 		if d.IsDir() {
@@ -160,7 +161,7 @@ func findConfigLogs(root string, lim configLogLimits) (found []configLogFile, wa
 		if d.Name() != configLogName || !d.Type().IsRegular() {
 			return nil
 		}
-		info, ierr := d.Info()
+		info, ierr := dirEntryInfo(d)
 		if ierr != nil {
 			if firstErr == nil {
 				firstErr = ierr
@@ -306,9 +307,6 @@ func extractConfigLogFailure(data []byte, lim configLogLimits) (section string, 
 	body := lines[:end]
 	for len(body) > 0 && strings.TrimSpace(body[len(body)-1]) == "" {
 		body = body[:len(body)-1]
-	}
-	if len(body) == 0 {
-		return "", trailerFound
 	}
 	errIdx := -1
 	for i := len(body) - 1; i >= 0; i-- {

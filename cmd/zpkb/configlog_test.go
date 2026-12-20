@@ -1,6 +1,8 @@
 package main
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -337,6 +339,36 @@ func TestFindIgnoresWhatIsNotARegularFile(t *testing.T) {
 	got, _, err := findConfigLogs(root, tlim())
 	if err != nil || len(got) != 0 {
 		t.Fatalf("a directory and a lookalike name were taken: %v %v", got, err)
+	}
+}
+
+func TestFindReportsAnEntryWhoseStatFailsAndSkipsIt(t *testing.T) {
+	root := t.TempDir()
+	writeLog(t, root, "a/config.log", "x", epoch0)
+	writeLog(t, root, "b/config.log", "x", epoch0.Add(time.Hour))
+	orig := dirEntryInfo
+	t.Cleanup(func() { dirEntryInfo = orig })
+	dirEntryInfo = func(d fs.DirEntry) (fs.FileInfo, error) {
+		fi, err := d.Info()
+		if err != nil {
+			return nil, err
+		}
+		if fi.ModTime().Equal(epoch0) {
+			return fi, errors.New("vanished")
+		}
+		return fi, nil
+	}
+	got, _, err := findConfigLogs(root, tlim())
+	if err == nil || !strings.Contains(err.Error(), "vanished") {
+		t.Fatalf("err = %v, want the stat error", err)
+	}
+	if g := strings.Join(rels(t, root, got), " "); g != "b/config.log" {
+		t.Fatalf("found %q, want only the entry whose stat worked", g)
+	}
+	dirEntryInfo = orig
+	got, _, err = findConfigLogs(root, tlim())
+	if err != nil || len(got) != 2 {
+		t.Fatalf("without the failure: %v %v", got, err)
 	}
 }
 
