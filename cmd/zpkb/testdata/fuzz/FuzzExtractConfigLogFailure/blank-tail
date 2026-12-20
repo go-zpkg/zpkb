@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("configure:1: checking a\nconfigure:2: checking b\n\n\n\n")

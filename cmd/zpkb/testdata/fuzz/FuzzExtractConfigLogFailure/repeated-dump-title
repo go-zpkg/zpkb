@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("## Cache variables. ##\n## Cache variables. ##\n## -\n## Cache variables. ##\nconfigure:3: error: late\nconfigure:1: checking after\n")

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("configure:2200: checking whether the C compiler works\nconfigure:2222: cc --sysroot=/s conftest.c  >&5\nld.lld: error: unable to find library -lc\nconfigure: failed program was:\n| int main(void) { return 0; }\nconfigure:2271: error: C compiler cannot create executables\n\n## ---------------- ##\n## Cache variables. ##\n## ---------------- ##\n\nac_cv_prog_CC=cc\n")

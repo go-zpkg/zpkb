@@ -119,6 +119,24 @@ the stage plan and the summary come out in the closure's list order whatever
 order the builds finished in; the package at the head of the list streams live.
 `--mirror-from`, `--test-only` and `--seed-ledger` runs stay sequential.
 
+When a build fails, its entry in `failures-detail.txt` ends with the part of
+`config.log` that explains the failure, because the runner's disk, and the
+file with it, is gone by the time anyone looks. The build tree of a failed
+build is kept, so the factory looks in it (subdirectories included) for the
+two most recently written `config.log` files and prints, for each, the last
+failed test: its `checking ...` line, the command, the compiler's and linker's
+words, the `failed program was:` listing and the `configure: error:` line. The
+trailing dump of cache and output variables that autoconf appends on exit is
+left out (GNU Autoconf manual, "Output variables" and `config.log`; the dump
+is written by `ac_dump_debugging_info`). The text is untrusted build output:
+it is bounded (1 MiB read per file, 2 files, 20000 directories walked, 120
+lines of 512 bytes, 16 KiB printed), symlinks are neither followed nor read,
+only regular files are opened, control characters become `?`, and a line that
+begins with `::` or `##` is prefixed with `> ` so that it cannot act as a CI
+workflow command or pass for an entry header. If a `config.log` cannot be read
+the detail says so after the original error, which is never replaced. A build
+with no `config.log` prints exactly what it printed before.
+
 After each build the factory audits the artifact's ELF files: every `DT_NEEDED`
 soname must be the artifact's own, the C library's or provided by a runtime
 dependency the recipe declares, since a consumer's install resolves its
