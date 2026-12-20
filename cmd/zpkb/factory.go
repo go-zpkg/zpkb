@@ -1059,7 +1059,15 @@ func (f *factory) buildOne(rec *pantry.Recipe, proj, ver string) {
 	res, err := factoryBuild(f.runner, plan, rec, proj, f.tgt, f.host, f.artifacts)
 	fmt.Fprintln(f.stdout, "::endgroup::")
 	if err != nil {
-		f.failDetail(proj, ver, "build", err, tw.tail())
+		// ⛔ A FAILED BUILD'S TREE IS STILL THERE (dropBuildTree only runs after a
+		// publish), and its config.log is where configure says WHY. The runner is
+		// gone by the time anyone reads the log; this is the only copy that
+		// survives. Appended to the tail, never in place of it.
+		detail := tw.tail()
+		if plan.SpecHash != "" { // config.Compute refuses a build with no identity
+			detail += configLogDetail(config.Compute(proj, plan.Version, plan.SpecHash, f.tgt).Build, defaultConfigLogLimits)
+		}
+		f.failDetail(proj, ver, "build", err, detail)
 		return
 	}
 	if res.ArtifactPath == "" {

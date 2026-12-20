@@ -490,6 +490,69 @@ func TestRunFactoryFailureStages(t *testing.T) {
 		}
 	})
 
+	// ⛔ A configure that dies leaves its reason in config.log, which dies with
+	// the runner: the failure detail carries the part that explains it.
+	t.Run("build, with the config.log of the failed tree", func(t *testing.T) {
+		for _, withLog := range []bool{true, false} {
+			t.Run(map[bool]string{true: "with config.log", false: "without"}[withLog], func(t *testing.T) {
+				h := newFactoryHarness(t)
+				// the build tree is under the data home: keep it in the test's own
+				t.Setenv("XDG_DATA_HOME", t.TempDir())
+				t.Setenv("ZPKG_DIR", t.TempDir())
+				t.Setenv("ZPKG_RECIPE_DIR", "")
+				writeClosureRecipe(t, h.pantry, "lib.org", "versions:\n  github: a/lib/tags\nbuild: make\n")
+				factoryBuild = func(r *build.Runner, plan build.Plan, _ *pantry.Recipe, proj string, tgt, _ target.Target, _ string) (build.Result, error) {
+					tree := config.Compute(proj, plan.Version, plan.SpecHash, tgt).Build
+					script := filepath.Join(t.TempDir(), "build.sh")
+					body := "echo configuring lib\necho 'configure: error: tail line' >&2\n"
+					if withLog {
+						logPath := filepath.Join(tree, "sub", "config.log")
+						if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+							t.Fatal(err)
+						}
+						if err := os.WriteFile(logPath, []byte(failedConfigLog), 0o644); err != nil {
+							t.Fatal(err)
+						}
+					}
+					if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
+						t.Fatal(err)
+					}
+					if err := r.Run(script, nil); err != nil {
+						t.Fatal(err)
+					}
+					return build.Result{}, errors.New("run: exit status 1")
+				}
+				if code := h.run(t, "--recipes", "lib.org", "--max-versions", "1"); code != 0 {
+					t.Fatalf("code = %d", code)
+				}
+				detail := h.detailFile(t)
+				// the original failure and its tail are there either way
+				for _, want := range []string{"build failed: run: exit status 1", "configuring lib", "tail line"} {
+					if !strings.Contains(detail, want) {
+						t.Fatalf("withLog=%v: detail missing %q:\n%s", withLog, want, detail)
+					}
+				}
+				if !withLog {
+					if strings.Contains(detail, "config.log") {
+						t.Fatalf("no config.log, yet the detail speaks of one:\n%s", detail)
+					}
+					return
+				}
+				for _, want := range []string{
+					"--- config.log sub/config.log", "unable to find library -lc",
+					"configure: failed program was:", "C compiler cannot create executables",
+				} {
+					if !strings.Contains(detail, want) {
+						t.Fatalf("detail missing %q:\n%s", want, detail)
+					}
+				}
+				if strings.Contains(detail, "ac_cv_prog_CC") {
+					t.Fatalf("the cache-variable dump leaked:\n%s", detail)
+				}
+			})
+		}
+	})
+
 	for _, tc := range []struct {
 		name, want string
 		setup      func(t *testing.T, h *factoryHarness)

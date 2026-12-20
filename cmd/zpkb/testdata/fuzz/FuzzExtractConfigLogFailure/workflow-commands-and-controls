@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("configure:1: checking x\n::error::injected\n  ::set-output name=a::b\n##[group]g\n########## lib 1.0 (a/b) \xe2\x80\x94 build failed: x\n\x1b[2J\x00\xff\xfe\nconfigure:2: error: e\n")

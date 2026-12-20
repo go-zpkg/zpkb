@@ -119,6 +119,36 @@ the stage plan and the summary come out in the closure's list order whatever
 order the builds finished in; the package at the head of the list streams live.
 `--mirror-from`, `--test-only` and `--seed-ledger` runs stay sequential.
 
+When a build fails, its entry in `failures-detail.txt` ends with the part of
+`config.log` that explains the failure, because the runner's disk, and the
+file with it, is gone by the time anyone looks. The build tree of a failed
+build is kept, so the factory looks in it (subdirectories included) for the
+two most recently written `config.log` files and prints, for each, the last
+test: its `checking ...` line, the command, the compiler's and linker's
+words, the `failed program was:` listing and configure's own `configure:N:
+error:` line with the lines of its message (a long section is cut in the
+middle, never at that line). Only a line named like the script that began the
+test anchors it: a compiler's `cc: error:` does not. The trailing dump of
+cache and output variables that autoconf appends on exit is left out (GNU
+Autoconf manual, "Output variables" and `config.log`; the dump is written by
+`ac_dump_debugging_info`), and variables are never printed: with no test line,
+or when the read window lies inside the dump, nothing is printed and the
+detail says why. When the log ends with `configure: exit 0`, configure itself
+succeeded and the detail says so instead of showing a probe that failed
+harmlessly. The text is untrusted build output: it is bounded (1 MiB read per
+file, 2 files, 20000 directories walked, 120 lines of 512 bytes and 6 KiB per
+file, 16 KiB over all), a file that was not read for lack of room is counted,
+each file is opened through an `os.Root` of the build tree, so neither a
+symlink in the file name nor one that replaced a parent directory leads out of
+it, only regular files are read, control characters become `?`, `##[` is
+broken up anywhere in a line, and a line that begins with `::` or `##` is
+prefixed with `> ` so that it cannot act as a CI workflow command or pass for
+an entry header. If a `config.log` cannot be read the detail says so after the
+original error, which is never replaced. A build whose tree holds no
+`config.log` and whose search met no limit or unreadable directory prints
+exactly what it printed before; a search that stopped early or could not enter
+a directory adds a one-line note saying so.
+
 After each build the factory audits the artifact's ELF files: every `DT_NEEDED`
 soname must be the artifact's own, the C library's or provided by a runtime
 dependency the recipe declares, since a consumer's install resolves its
