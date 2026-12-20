@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -39,11 +40,20 @@ import (
 // variables and says nothing about WHY, so the failing section is what comes
 // BEFORE it: from the last test that began, to the dump.
 //
+// A multi-line AC_MSG_ERROR reaches the log as one `configure:LINE: error: …`
+// line followed by the message's own lines (as_fn_error in general.m4 writes
+// "$as_me:$LINENO: error: $2" to the log descriptor), so the error LINE is the
+// anchor and the lines after it belong to it. `configure: exit N` closes the
+// dump: N = 0 is a configure that succeeded, whose last probe explains nothing.
+//
 // ⛔ config.log IS UNTRUSTED OUTPUT. A build's own sources decide what it holds.
-// So: nothing is followed out of the build tree (no symlinks, regular files
-// only), everything read and everything printed has a bound, a control
-// character is never printed, and a line the CI log or the detail file would
-// read as a command of its own is defused. And reading it can only ADD to the
+// So: nothing is followed out of the build tree (the file is opened THROUGH an
+// os.Root on the tree, so no component of its path, parent directories
+// included, can lead outside; regular files only), everything read and
+// everything printed has a bound, a control character is never printed, and a
+// line the CI log or the detail file would read as a command of its own is
+// defused. Variables are never printed: when the end of the section cannot be
+// told, less is printed, never more. And reading it can only ADD to the
 // detail: the build's own error is never replaced or hidden by a failure here.
 
 // configLogLimits are the bounds. Separate from the constants so a test can
@@ -56,6 +66,10 @@ type configLogLimits struct {
 	MaxLines      int   // lines of the failing section printed per file
 	MaxLineBytes  int   // bytes of one printed line
 	MaxBytes      int   // bytes printed over all files
+	// MaxSectionBytes bounds the failing section of ONE file, so that the cap
+	// over all files (MaxBytes) never has to drop the end of a file — where its
+	// error line is. 0 = no bound.
+	MaxSectionBytes int
 }
 
 var defaultConfigLogLimits = configLogLimits{
@@ -66,6 +80,8 @@ var defaultConfigLogLimits = configLogLimits{
 	MaxLines:      120,
 	MaxLineBytes:  512,
 	MaxBytes:      16 << 10,
+	// two files, each with a header and notes of about 1.5 KiB
+	MaxSectionBytes: 6 << 10,
 }
 
 const configLogName = "config.log"
@@ -81,10 +97,14 @@ func configLogDetail(root string, lim configLogLimits) (out string) {
 			out = "\n--- config.log: NOT READABLE (internal error while reading it); the build error above is unchanged ---\n"
 		}
 	}()
-	found, walkCut, err := findConfigLogs(root, lim)
+	all, walkCut, err := scanConfigLogs(root, lim)
+	found, omitted := trimConfigLogs(all, lim.MaxFiles)
 	var b strings.Builder
 	for _, c := range found {
 		b.WriteString(describeConfigLog(root, c, lim))
+	}
+	if omitted > 0 {
+		fmt.Fprintf(&b, "--- config.log: %d older config.log file(s) were not read (only the %d newest are) ---\n", omitted, lim.MaxFiles)
 	}
 	if walkCut {
 		fmt.Fprintf(&b, "--- config.log: the search stopped after %d directories; later ones were not looked at ---\n", lim.MaxDirs)
@@ -104,7 +124,7 @@ func capBytes(s string, max int) string {
 	if len(s) <= max {
 		return s
 	}
-	const note = "--- config.log: output cut at the byte limit ---\n"
+	const note = "--- config.log: output cut at the byte limit; what follows was not shown ---\n"
 	keep := max - len(note)
 	if keep < 0 {
 		keep = 0
@@ -126,11 +146,27 @@ type configLogFile struct {
 // The stat of an entry goes through dirEntryInfo (test.go), a seam, so a test
 // can make it fail: the file vanishing between the directory read and the stat.
 
-// findConfigLogs walks root for regular files named config.log and returns the
-// newest lim.MaxFiles. A tree that is not there is not an error: there is
-// nothing to say. Symlinks are never followed (WalkDir does not, and a symlink
-// named config.log is skipped, not opened).
+// findConfigLogs is scanConfigLogs cut to the newest lim.MaxFiles.
 func findConfigLogs(root string, lim configLogLimits) (found []configLogFile, walkCut bool, err error) {
+	all, walkCut, err := scanConfigLogs(root, lim)
+	found, _ = trimConfigLogs(all, lim.MaxFiles)
+	return found, walkCut, err
+}
+
+// trimConfigLogs keeps the first max of fl (already newest first) and says how
+// many it dropped.
+func trimConfigLogs(fl []configLogFile, max int) (kept []configLogFile, omitted int) {
+	if len(fl) > max {
+		return fl[:max], len(fl) - max
+	}
+	return fl, 0
+}
+
+// scanConfigLogs walks root for regular files named config.log and returns them
+// newest first, at most lim.MaxCandidates. A tree that is not there is not an
+// error: there is nothing to say. Symlinks are never followed (WalkDir does not,
+// and a symlink named config.log is skipped, not opened).
+func scanConfigLogs(root string, lim configLogLimits) (found []configLogFile, walkCut bool, err error) {
 	li, lerr := os.Lstat(root)
 	switch {
 	case errors.Is(lerr, fs.ErrNotExist):
@@ -179,9 +215,6 @@ func findConfigLogs(root string, lim configLogLimits) (found []configLogFile, wa
 		return nil
 	})
 	sortNewestFirst(found)
-	if len(found) > lim.MaxFiles {
-		found = found[:lim.MaxFiles]
-	}
 	return found, walkCut, firstErr
 }
 
@@ -202,45 +235,65 @@ func describeConfigLog(root string, c configLogFile, lim configLogLimits) string
 		rel = c.path
 	}
 	rel = sanitizeLine(filepath.ToSlash(rel), lim.MaxLineBytes)
-	data, headCut, err := readLogTail(c.path, lim.MaxRead)
+	data, headCut, err := readLogTailIn(root, c.path, lim.MaxRead)
 	if err != nil {
 		return fmt.Sprintf("--- config.log %s: NOT READABLE (%s); the build error above is unchanged ---\n",
 			rel, sanitizeLine(err.Error(), lim.MaxLineBytes))
 	}
+	if status, ok := configExitStatus(data); ok && status == 0 {
+		return fmt.Sprintf("--- config.log %s (written %s): configure itself succeeded (exit 0); nothing in it explains the failure above ---\n",
+			rel, c.mod.UTC().Format(time.RFC3339))
+	}
 	section, trailer := extractConfigLogFailure(data, lim)
 	var b strings.Builder
-	fmt.Fprintf(&b, "--- config.log %s (written %s) — the part before the exit dump ---\n", rel, c.mod.UTC().Format(time.RFC3339))
+	if trailer {
+		fmt.Fprintf(&b, "--- config.log %s (written %s) — the part before the exit dump ---\n", rel, c.mod.UTC().Format(time.RFC3339))
+	} else {
+		fmt.Fprintf(&b, "--- config.log %s (written %s) — to the end of the file (no exit dump found) ---\n", rel, c.mod.UTC().Format(time.RFC3339))
+	}
 	if headCut {
 		fmt.Fprintf(&b, "(the file is larger than %d bytes: only its last %d were read)\n", lim.MaxRead, lim.MaxRead)
 	}
-	if section == "" {
-		b.WriteString("(nothing to show: the file is empty or holds no printable text)\n")
-	} else {
+	switch {
+	case section != "":
 		// extractConfigLogFailure ends every non-empty section with a newline
 		b.WriteString(section)
-	}
-	if !trailer {
-		fmt.Fprintf(&b, "--- no `## Cache variables. ##` dump found in the last %d bytes: this is the end of what was read ---\n", lim.MaxRead)
+	case headCut && !trailer:
+		// the window may lie inside the variable dump: print nothing rather than risk it
+		b.WriteString("(nothing printed: the exit dump is not in the part read, so what is there could be variables)\n")
+	default:
+		b.WriteString("(nothing to show: no test is recorded in the part read)\n")
 	}
 	return b.String()
 }
 
-// openLogFile is replaceable so a test can make the open or the fstat fail:
-// run as root, a file's mode never refuses anything.
-var openLogFile = openNoFollow
+// openLogFile is replaceable so a test can make the open fail: run as root, a
+// file's mode never refuses anything. It opens rel INSIDE root, read-only,
+// without following a final symlink and without blocking on a FIFO.
+var openLogFile = openInRoot
 
-// readLogTail reads at most max bytes from the END of path, which must be a
-// regular file that is still the one the walk saw (not a symlink swapped in
-// since).
-func readLogTail(path string, max int64) (data []byte, headCut bool, err error) {
-	li, err := os.Lstat(path)
+// readLogTailIn reads at most max bytes from the END of path, which must lie
+// under root and be a regular file that is still the one the walk saw. The file
+// is opened through an os.Root, so a parent directory swapped for a symlink
+// since the walk cannot lead outside root.
+func readLogTailIn(root, path string, max int64) (data []byte, headCut bool, err error) {
+	rel, err := filepath.Rel(root, path)
+	if err != nil {
+		return nil, false, err
+	}
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		return nil, false, err
+	}
+	defer rt.Close()
+	li, err := rt.Lstat(rel)
 	if err != nil {
 		return nil, false, err
 	}
 	if !li.Mode().IsRegular() {
 		return nil, false, errors.New("not a regular file")
 	}
-	f, err := openLogFile(path)
+	f, err := openLogFile(rt, rel)
 	if err != nil {
 		return nil, false, err
 	}
@@ -272,13 +325,43 @@ func readLogTail(path string, max int64) (data []byte, headCut bool, err error) 
 }
 
 var (
-	// `configure:1234: error: …` / `configure: error: …` — the script's own
-	// diagnostic. A compiler's `conftest.c:3:1: error:` has two numbers and does
-	// not match.
-	configErrorRe = regexp.MustCompile(`^[A-Za-z0-9_.+-]+(?::[0-9]+)?: error: `)
-	// `configure:1234: checking for …` — the start of a test.
-	configCheckingRe = regexp.MustCompile(`^[A-Za-z0-9_.+-]+:[0-9]+: checking `)
+	// `configure:1234: checking for …` — the start of a test; group 1 is the
+	// script's name ($as_me).
+	configCheckingRe = regexp.MustCompile(`^([A-Za-z0-9_.+-]+):[0-9]+: checking `)
+	// `configure: exit 1` — the last line of the dump, written by
+	// ac_dump_debugging_info.
+	configExitRe = regexp.MustCompile(`^[A-Za-z0-9_.+-]+: exit ([0-9]+)$`)
 )
+
+// configErrorRe is the diagnostic of the configure script ITSELF: as_fn_error
+// writes `$as_me:$LINENO: error: $2` to the log. A compiler's `cc: error:`, a
+// linker's `ld.lld: error:` or `conftest.c:3: error:` carry another name and
+// never match: only the name of the script that began the test does.
+func configErrorRe(script string) *regexp.Regexp {
+	return regexp.MustCompile(`^` + regexp.QuoteMeta(script) + `(?::[0-9]+)?: error: `)
+}
+
+// configExitStatus reads the exit status configure recorded on the last
+// non-blank line of the log (`configure: exit N`), if it did.
+func configExitStatus(data []byte) (status int, ok bool) {
+	lines := strings.Split(string(data), "\n")
+	for i := len(lines) - 1; i >= 0; i-- {
+		l := strings.TrimSpace(lines[i])
+		if l == "" {
+			continue
+		}
+		m := configExitRe.FindStringSubmatch(l)
+		if m == nil {
+			return 0, false
+		}
+		n, err := strconv.Atoi(m[1])
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	return 0, false
+}
 
 const cacheBoxTitle = "## Cache variables. ##"
 
@@ -306,56 +389,107 @@ func extractConfigLogFailure(data []byte, lim configLogLimits) (section string, 
 	for len(body) > 0 && strings.TrimSpace(body[len(body)-1]) == "" {
 		body = body[:len(body)-1]
 	}
-	errIdx := -1
+	// The section starts at the LAST test of the part before the dump. Without a
+	// test line there is nothing to anchor on, and the lines before the dump may
+	// be variables: print nothing (less, never more).
+	start, script := -1, ""
 	for i := len(body) - 1; i >= 0; i-- {
-		if configErrorRe.MatchString(body[i]) {
-			errIdx = i
-			break
-		}
-	}
-	from := len(body) - 1
-	if errIdx >= 0 {
-		from = errIdx
-	}
-	start := -1
-	for i := from; i >= 0; i-- {
-		if configCheckingRe.MatchString(body[i]) {
-			start = i
+		if m := configCheckingRe.FindStringSubmatch(body[i]); m != nil {
+			start, script = i, m[1]
 			break
 		}
 	}
 	if start < 0 {
-		// no test began: whatever came last, bounded
-		start = from - lim.MaxLines + 1
-		if errIdx < 0 {
-			start = len(body) - lim.MaxLines
-		}
-		if start < 0 {
-			start = 0
+		return "", trailerFound
+	}
+	raw := body[start:]
+	sel := make([]string, len(raw))
+	for i, l := range raw {
+		sel[i] = sanitizeLine(l, lim.MaxLineBytes)
+	}
+	// configure's own error line, if this test ended in one; else the section's
+	// last lines are the verdict
+	errIdx := -1
+	re := configErrorRe(script)
+	for i := len(raw) - 1; i >= 0; i-- {
+		if re.MatchString(raw[i]) {
+			errIdx = i
+			break
 		}
 	}
-	sel := body[start:]
-	if lim.MaxLines > 0 && len(sel) > lim.MaxLines {
-		// Keep the beginning — the command and the compiler's own words — and the
-		// last lines, which hold the verdict; drop the middle and say so.
-		tail := 3
-		if tail >= lim.MaxLines {
-			tail = lim.MaxLines - 1
-		}
-		// tail <= MaxLines-1, so head is never negative
-		head := lim.MaxLines - tail - 1
-		omitted := len(sel) - head - tail
-		kept := append([]string{}, sel[:head]...)
-		kept = append(kept, fmt.Sprintf("[… %d lines omitted …]", omitted))
-		kept = append(kept, sel[len(sel)-tail:]...)
-		sel = kept
-	}
+	sel = cutSection(sel, errIdx, lim.MaxLines, lim.MaxSectionBytes)
 	var b strings.Builder
 	for _, l := range sel {
-		b.WriteString(sanitizeLine(l, lim.MaxLineBytes))
+		b.WriteString(l)
 		b.WriteByte('\n')
 	}
 	return b.String(), trailerFound
+}
+
+// cutSection bounds sel to maxLines lines and maxBytes bytes (a bound <= 0 is
+// no bound), keeping the beginning — the command and the compiler's own words —
+// and the end, which holds the verdict, and saying what was dropped. The line
+// at errIdx (configure's `error:` line) and what follows it survive, however
+// long the lines before it: a multi-line AC_MSG_ERROR puts its text AFTER that
+// line. With no error line (errIdx < 0) the last three lines are the tail.
+func cutSection(sel []string, errIdx, maxLines, maxBytes int) []string {
+	size := func(ls []string) int {
+		n := 0
+		for _, l := range ls {
+			n += len(l) + 1
+		}
+		return n
+	}
+	if (maxLines <= 0 || len(sel) <= maxLines) && (maxBytes <= 0 || size(sel) <= maxBytes) {
+		return sel
+	}
+	ts := errIdx
+	if ts < 0 {
+		// the last three lines, fewer when the bound is that small; sel is not empty
+		n := 3
+		if maxLines > 0 && n > maxLines-1 {
+			n = max(maxLines-1, 1)
+		}
+		ts = max(len(sel)-n, 0)
+	}
+	tail := sel[ts:]
+	headAll := sel[:ts]
+	// the tail never takes more than half the lines, nor more than half the bytes
+	tailNote := 0
+	if maxLines > 0 {
+		if keep := max(maxLines/2, 1); len(tail) > keep {
+			tailNote = len(tail) - keep
+			tail = tail[:keep]
+		}
+	}
+	for maxBytes > 0 && len(tail) > 1 && size(tail) > maxBytes/2 {
+		tailNote++
+		tail = tail[:len(tail)-1]
+	}
+	// room: the lines left for the head and its marker
+	room := len(headAll) + 1
+	headN := len(headAll)
+	if maxLines > 0 {
+		room = maxLines - len(tail)
+		if tailNote > 0 {
+			room--
+		}
+		if headN > room {
+			headN = max(room-1, 0) // one line for the marker
+		}
+	}
+	for maxBytes > 0 && headN > 0 && size(headAll[:headN])+size(tail) > maxBytes {
+		headN--
+	}
+	out := append([]string{}, headAll[:headN]...)
+	if o := len(headAll) - headN; o > 0 && headN+1 <= room {
+		out = append(out, fmt.Sprintf("[… %d lines omitted …]", o))
+	}
+	out = append(out, tail...)
+	if tailNote > 0 && (maxLines <= 0 || len(out) < maxLines) {
+		out = append(out, fmt.Sprintf("[… %d lines omitted …]", tailNote))
+	}
+	return out
 }
 
 // sanitizeLine makes one line of untrusted text safe to print: valid UTF-8, no
@@ -384,6 +518,8 @@ func sanitizeLine(s string, max int) string {
 		}
 		return '?'
 	}, s)
+	// the runner's command parser matches `##[` anywhere in a line
+	s = strings.ReplaceAll(s, "##[", "# #[")
 	t := strings.TrimLeft(s, " \t")
 	if strings.HasPrefix(t, "::") || strings.HasPrefix(t, "##") {
 		return "> " + s

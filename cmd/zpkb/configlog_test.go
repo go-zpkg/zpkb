@@ -100,16 +100,18 @@ func TestExtractNoErrorLineTakesTheLastTest(t *testing.T) {
 	}
 }
 
-func TestExtractNoTestAtAllIsBounded(t *testing.T) {
+// With no test line there is nothing to anchor on, and the lines before the
+// dump may be variables (a window that begins inside it): print nothing.
+func TestExtractNoTestAtAllPrintsNothing(t *testing.T) {
 	var b strings.Builder
 	for i := 0; i < 50; i++ {
-		b.WriteString("noise line\n")
+		b.WriteString("ac_cv_secret_" + strings.Repeat("x", i) + "=hunter2\n")
 	}
 	l := tlim()
 	l.MaxLines = 10
 	got, _ := extractConfigLogFailure([]byte(b.String()), l)
-	if n := strings.Count(got, "\n"); n != 10 {
-		t.Fatalf("%d lines, want 10:\n%s", n, got)
+	if got != "" {
+		t.Fatalf("printed lines with no test to anchor on:\n%s", got)
 	}
 	if got2, _ := extractConfigLogFailure(nil, l); got2 != "" {
 		t.Fatalf("empty input gave %q", got2)
@@ -173,7 +175,8 @@ func TestSanitizeLine(t *testing.T) {
 		{"::set-output name=x::y", "> ::set-output name=x::y"},
 		{"   ::error::boom", ">    ::error::boom"},
 		{"\t::warning::w", "> \t::warning::w"},
-		{"##[command]x", "> ##[command]x"},
+		{"##[command]x", "# #[command]x"},
+		{"see ##[error]boom", "see # #[error]boom"},
 		{"########## lib.org 1.0 (linux/x86-64) — build failed: x", "> ########## lib.org 1.0 (linux/x86-64) — build failed: x"},
 		{":single colon", ":single colon"},
 		{"#one hash", "#one hash"},
@@ -461,7 +464,7 @@ func TestDetailBlock(t *testing.T) {
 	// a file with no dump says so
 	root2 := t.TempDir()
 	writeLog(t, root2, "config.log", "configure:1: checking x\nconfigure:2: error: e\n", epoch0)
-	if d := configLogDetail(root2, tlim()); !strings.Contains(d, "no `## Cache variables. ##` dump found") {
+	if d := configLogDetail(root2, tlim()); !strings.Contains(d, "to the end of the file (no exit dump found)") {
 		t.Fatalf("no-dump note missing:\n%s", d)
 	}
 	// a file larger than the read window says only its end was read
@@ -490,7 +493,7 @@ func TestCapBytes(t *testing.T) {
 		t.Fatal("at the bound the text was touched")
 	}
 	got := capBytes(s, 109)
-	if len(got) > 109 || !strings.HasSuffix(got, "output cut at the byte limit ---\n") {
+	if len(got) > 109 || !strings.HasSuffix(got, "was not shown ---\n") {
 		t.Fatalf("past the bound: %d %q", len(got), got)
 	}
 	if got := capBytes(s, 10); len(got) > len(s) || !strings.Contains(got, "cut") {
@@ -560,12 +563,12 @@ func TestReadLogTailErrorsAreReported(t *testing.T) {
 	}
 	orig := openLogFile
 	t.Cleanup(func() { openLogFile = orig })
-	openLogFile = func(string) (*os.File, error) { return nil, os.ErrPermission }
+	openLogFile = func(*os.Root, string) (*os.File, error) { return nil, os.ErrPermission }
 	if _, _, err := readLogTail(p, 10); err != os.ErrPermission {
 		t.Fatalf("open error: %v", err)
 	}
-	openLogFile = func(path string) (*os.File, error) {
-		f, err := os.Open(path)
+	openLogFile = func(rt *os.Root, rel string) (*os.File, error) {
+		f, err := rt.Open(rel)
 		if err == nil {
 			f.Close() // Stat on a closed file fails
 		}
@@ -610,7 +613,7 @@ func TestReadLogTailRefusesAFileSwappedAfterTheWalk(t *testing.T) {
 	orig := openLogFile
 	t.Cleanup(func() { openLogFile = orig })
 	// a different regular file than the one Lstat saw
-	openLogFile = func(string) (*os.File, error) { return os.Open(other) }
+	openLogFile = func(*os.Root, string) (*os.File, error) { return os.Open(other) }
 	if _, _, err := readLogTail(p, 100); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("swapped file: %v", err)
 	}
@@ -620,7 +623,7 @@ func TestReadLogTailRefusesAFileSwappedAfterTheWalk(t *testing.T) {
 		t.Fatalf("same file: %q %v", data, err)
 	}
 	// not a regular file at all (the same inode check alone would not say so)
-	openLogFile = func(string) (*os.File, error) { return os.Open(dir) }
+	openLogFile = func(*os.Root, string) (*os.File, error) { return os.Open(dir) }
 	if _, _, err := readLogTail(p, 100); err == nil {
 		t.Fatal("a directory was read")
 	}
@@ -631,7 +634,7 @@ func TestReadLogTailReadError(t *testing.T) {
 	p := writeLog(t, dir, "config.log", "some text\n", epoch0)
 	orig := openLogFile
 	t.Cleanup(func() { openLogFile = orig })
-	openLogFile = func(path string) (*os.File, error) { return os.OpenFile(path, os.O_WRONLY, 0) }
+	openLogFile = func(rt *os.Root, rel string) (*os.File, error) { return rt.OpenFile(rel, os.O_WRONLY, 0) }
 	if _, _, err := readLogTail(p, 100); err == nil {
 		t.Fatal("a read error was swallowed")
 	}

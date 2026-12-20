@@ -4,6 +4,6 @@ package main
 
 import "os"
 
-// openNoFollow: no O_NOFOLLOW here; readLogTail's Lstat and SameFile checks are
-// what refuse a symlink.
-func openNoFollow(path string) (*os.File, error) { return os.Open(path) }
+// openInRoot: no O_NOFOLLOW here; readLogTailIn's Lstat and SameFile checks are
+// what refuse a symlink, and os.Root keeps the path inside root.
+func openInRoot(root *os.Root, rel string) (*os.File, error) { return root.Open(rel) }

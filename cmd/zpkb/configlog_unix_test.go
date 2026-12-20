@@ -26,7 +26,12 @@ func TestFifoNamedConfigLogIsNotRead(t *testing.T) {
 	if _, _, err := readLogTail(p, 100); err == nil || !strings.Contains(err.Error(), "not a regular file") {
 		t.Fatalf("err = %v", err)
 	}
-	if f, err := openNoFollow(p); err != nil {
+	rt, err := os.OpenRoot(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if f, err := openInRoot(rt, "config.log"); err != nil {
 		t.Fatalf("O_NONBLOCK open of a FIFO: %v", err)
 	} else {
 		f.Close()
@@ -43,11 +48,16 @@ func TestOpenNoFollowRefusesALink(t *testing.T) {
 	if err := os.Symlink(target, link); err != nil {
 		t.Skip(err)
 	}
-	if f, err := openNoFollow(link); err == nil {
+	rt, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rt.Close()
+	if f, err := openInRoot(rt, "l"); err == nil {
 		f.Close()
 		t.Fatal("a symlink was followed")
 	}
-	f, err := openNoFollow(target)
+	f, err := openInRoot(rt, "t")
 	if err != nil {
 		t.Fatalf("the regular file was refused: %v", err)
 	}
