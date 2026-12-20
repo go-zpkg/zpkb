@@ -226,6 +226,10 @@ func describeConfigLog(root string, c configLogFile, lim configLogLimits) string
 	return b.String()
 }
 
+// openLogFile is replaceable so a test can make the open or the fstat fail:
+// run as root, a file's mode never refuses anything.
+var openLogFile = openNoFollow
+
 // readLogTail reads at most max bytes from the END of path, which must be a
 // regular file that is still the one the walk saw (not a symlink swapped in
 // since).
@@ -237,7 +241,7 @@ func readLogTail(path string, max int64) (data []byte, headCut bool, err error) 
 	if !li.Mode().IsRegular() {
 		return nil, false, errors.New("not a regular file")
 	}
-	f, err := openNoFollow(path)
+	f, err := openLogFile(path)
 	if err != nil {
 		return nil, false, err
 	}
@@ -249,14 +253,13 @@ func readLogTail(path string, max int64) (data []byte, headCut bool, err error) 
 	if !fi.Mode().IsRegular() || !os.SameFile(li, fi) {
 		return nil, false, errors.New("not a regular file")
 	}
-	size := fi.Size()
+	size, off := fi.Size(), int64(0)
 	if size > max {
-		if _, err := f.Seek(size-max, io.SeekStart); err != nil {
-			return nil, false, err
-		}
-		headCut = true
+		off, headCut = size-max, true
 	}
-	data, err = io.ReadAll(io.LimitReader(f, max))
+	// a section reader reads at an offset (pread): nothing to seek, and never
+	// more than max bytes
+	data, err = io.ReadAll(io.NewSectionReader(f, off, max))
 	if err != nil {
 		return nil, false, err
 	}

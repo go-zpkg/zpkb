@@ -519,3 +519,100 @@ func FuzzExtractConfigLogFailure(f *testing.F) {
 		}
 	})
 }
+
+func TestReadLogTailErrorsAreReported(t *testing.T) {
+	dir := t.TempDir()
+	p := writeLog(t, dir, "config.log", "x\n", epoch0)
+	if _, _, err := readLogTail(filepath.Join(dir, "gone"), 10); err == nil || !os.IsNotExist(err) {
+		t.Fatalf("missing file: %v", err)
+	}
+	orig := openLogFile
+	t.Cleanup(func() { openLogFile = orig })
+	openLogFile = func(string) (*os.File, error) { return nil, os.ErrPermission }
+	if _, _, err := readLogTail(p, 10); err != os.ErrPermission {
+		t.Fatalf("open error: %v", err)
+	}
+	openLogFile = func(path string) (*os.File, error) {
+		f, err := os.Open(path)
+		if err == nil {
+			f.Close() // Stat on a closed file fails
+		}
+		return f, err
+	}
+	if _, _, err := readLogTail(p, 10); err == nil || !strings.Contains(err.Error(), "closed") {
+		t.Fatalf("fstat error: %v", err)
+	}
+	// and the detail says so, keeping the original error line first
+	if d := configLogDetail(dir, tlim()); !strings.Contains(d, "NOT READABLE") || !strings.Contains(d, "closed") {
+		t.Fatalf("detail = %q", d)
+	}
+}
+
+func TestFindReportsADirectoryItCouldNotEnter(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root enters anything")
+	}
+	root := t.TempDir()
+	writeLog(t, root, "ok/config.log", "x", epoch0)
+	locked := filepath.Join(root, "locked")
+	if err := os.Mkdir(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	got, _, err := findConfigLogs(root, tlim())
+	if err == nil || len(got) != 1 {
+		t.Fatalf("err=%v found=%d: the readable sibling must still be found and the loss said", err, len(got))
+	}
+	if d := configLogDetail(root, tlim()); !strings.Contains(d, "could not be searched in full") {
+		t.Fatalf("detail = %q", d)
+	}
+}
+
+func TestReadLogTailRefusesAFileSwappedAfterTheWalk(t *testing.T) {
+	dir := t.TempDir()
+	p := writeLog(t, dir, "config.log", "walked\n", epoch0)
+	other := writeLog(t, dir, "other", "swapped in\n", epoch0)
+	orig := openLogFile
+	t.Cleanup(func() { openLogFile = orig })
+	// a different regular file than the one Lstat saw
+	openLogFile = func(string) (*os.File, error) { return os.Open(other) }
+	if _, _, err := readLogTail(p, 100); err == nil || !strings.Contains(err.Error(), "not a regular file") {
+		t.Fatalf("swapped file: %v", err)
+	}
+	// the same file stays readable
+	openLogFile = orig
+	if data, _, err := readLogTail(p, 100); err != nil || string(data) != "walked\n" {
+		t.Fatalf("same file: %q %v", data, err)
+	}
+	// not a regular file at all (the same inode check alone would not say so)
+	openLogFile = func(string) (*os.File, error) { return os.Open(dir) }
+	if _, _, err := readLogTail(p, 100); err == nil {
+		t.Fatal("a directory was read")
+	}
+}
+
+func TestReadLogTailReadError(t *testing.T) {
+	dir := t.TempDir()
+	p := writeLog(t, dir, "config.log", "some text\n", epoch0)
+	orig := openLogFile
+	t.Cleanup(func() { openLogFile = orig })
+	openLogFile = func(path string) (*os.File, error) { return os.OpenFile(path, os.O_WRONLY, 0) }
+	if _, _, err := readLogTail(p, 100); err == nil {
+		t.Fatal("a read error was swallowed")
+	}
+}
+
+func TestExtractOnlyTheDump(t *testing.T) {
+	for _, in := range []string{"## Cache variables. ##\nac_cv_x=1\n", "\n\n## ---- ##\n## Cache variables. ##\n", ""} {
+		got, _ := extractConfigLogFailure([]byte(in), tlim())
+		if got != "" {
+			t.Errorf("%q gave %q", in, got)
+		}
+	}
+	if _, tr := extractConfigLogFailure([]byte("## Cache variables. ##\n"), tlim()); !tr {
+		t.Error("the dump was not recognised")
+	}
+}
