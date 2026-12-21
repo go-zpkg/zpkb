@@ -819,9 +819,12 @@ func TestToolchainPinsMeanWhatTheySay(t *testing.T) {
 		want             bool
 		why              string
 	}{
-		{"gnu.org/gawk", "5.3.2", true, "the version the pin exists to select"},
+		{"gnu.org/gawk", "5.4.2", true, "the release that fixes the no-GMP/MPFR build"},
+		{"gnu.org/gawk", "5.4.3", true, "a later 5.4.x is what the pin means"},
 		{"gnu.org/gawk", "5.4.1", false, "collapses libpng's pnglibconf: 175 features off"},
 		{"gnu.org/gawk", "5.4.0", false, "same 5.4 line, same regression"},
+		{"gnu.org/gawk", "5.3.2", false, "lacks the Node_elem_new fixes: gcc's optc-gen.awk writes 0Wabsolute-value"},
+		{"gnu.org/gawk", "5.5.0", false, "a later minor is not what this pin means"},
 		{"gnu.org/gawk", "6.0.0", false, "a later major is not what this pin means either"},
 		{"perl.org", "5.44.0", true, "the line the XS-bearing tools are built against"},
 		{"perl.org", "5.42.3", false, "an XS module refuses to load under another API version"},

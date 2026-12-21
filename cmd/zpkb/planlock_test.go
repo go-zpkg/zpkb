@@ -36,7 +36,7 @@ func toolchain() (recipes map[string]string, pins []lockedPin) {
 		v := "1.0"
 		switch proj {
 		case "gnu.org/gawk":
-			v = "5.3.2"
+			v = "5.4.2"
 		case "perl.org":
 			v = "5.44.0"
 		}
@@ -152,7 +152,7 @@ func TestPlanLockAsksTheBaseToolchainToo(t *testing.T) {
 	tc["lib.org"] = libRecipe
 	// Pin only lib.org: every toolchain member is missing.
 	got := planBare(t, tc, planPin("lib.org", "1.3.1"))
-	if !strings.Contains(joined(got), `gnu.org/gawk "~5.3": the lock does not pin it`) {
+	if !strings.Contains(joined(got), `gnu.org/gawk "`+build.ToolchainGawk+`": the lock does not pin it`) {
 		t.Fatalf("an unpinned toolchain member was let through:\n%s", joined(got))
 	}
 	// Pin gawk at a version its constraint refuses.
@@ -164,7 +164,7 @@ func TestPlanLockAsksTheBaseToolchainToo(t *testing.T) {
 		wrong = append(wrong, p)
 	}
 	got = planBare(t, tc, append(wrong, planPin("lib.org", "1.3.1"))...)
-	if !strings.Contains(joined(got), `no version of gnu.org/gawk satisfies "~5.3": the lock pins 1.3.1`) {
+	if !strings.Contains(joined(got), `no version of gnu.org/gawk satisfies "`+build.ToolchainGawk+`": the lock pins 1.3.1`) {
 		t.Fatalf("a toolchain pin the constraint refuses was let through:\n%s", joined(got))
 	}
 }

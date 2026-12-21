@@ -438,7 +438,7 @@ const ToolchainPerl = "~5.44"
 // ToolchainGawk is the gawk constraint the base toolchain pins. Stated once,
 // for the same reason as ToolchainPerl: the spelling is the whole content, and
 // a copy of it in a test is a copy that cannot disagree.
-const ToolchainGawk = "~5.3"
+const ToolchainGawk = "~5.4.2"
 
 // perlXSToolchainProjects are the base-toolchain members that ship compiled
 // perl modules, so the perl they resolve to is not a preference but a hard
@@ -517,8 +517,8 @@ func BaseToolchain() []string {
 		// and the check went on passing.
 		"perl.org" + ToolchainPerl,
 		"gnu.org/sed", "gnu.org/coreutils", "gnu.org/grep",
-		// Pin gawk to 5.3. gawk 5.4.1 mishandles the option-resolution scripts
-		// autotools packages use to generate config headers, and "drops
+		// Pin gawk to 5.4.2 or a later 5.4.x. gawk 5.4.0 and 5.4.1 mishandle the
+		// option-resolution scripts autotools packages use to generate config headers, and "drops
 		// PNG_SETJMP_SUPPORTED" undersells it. Same libpng 1.6.58 tree, same
 		// ./configure, only AWK= differs:
 		//
@@ -533,26 +533,24 @@ func BaseToolchain() []string {
 		// went too. A libpng that BUILT under this gawk would be a libpng with no
 		// features — failing to compile is the lucky outcome.
 		//
-		// Probably the same bug as gawk's unreleased 5.4.2 NEWS entry, "Gawk should
-		// now once again work correctly when compiled without the GMP and MPFR
-		// libraries": our gawk is built without either. But ftp.gnu.org stops at
-		// 5.4.1 and gawk-5.4.2.tar.gz is a 404, so there is nothing to relax TO —
-		// the fix is in git and in no release. Check for a release before assuming
-		// a later 5.4.x will do.
+		// Probably the same bug as gawk 5.4.2's NEWS entry, "Gawk should now once again
+		// work correctly when compiled without the GMP and MPFR libraries": our
+		// gawk is built without either. 5.4.2 was released 2026-11-16
+		// (gawk-5.4.2.tar.gz and .sig on ftp.gnu.org/gnu/gawk/), so the pin moved
+		// to it. It is NOT 5.3.x: the 5.3 line lacks the Node_elem_new fixes
+		// (commits 7791b7d90, 73738b7dc, in 5.4.0 and later), and an element of an
+		// uninitialised array concatenated after `== ""` yields "0" in 5.3.2 — GCC
+		// 16's gcc/optc-gen.awk (`if (enables[x] == "")` then
+		// `enables[x] = enables[x] opts[i] ";"`) then writes "0Wabsolute-value"
+		// into options.cc, and libstdcxx 16.2.0 fails with "0Wabsolute-value does
+		// not have a Var() flag".
 		//
-		// Spelt with "~", not "@5.3". A BARE version is a caret in this resolver —
-		// `artifact`'s satisfies ends "default: // \"^\" and bare … sameN(v, base, 1)"
-		// — so `gawk@5.3` means ">=5.3, same major" and ADMITS 5.4.1, the one
-		// version this line exists to exclude. Measured against the registry, one
-		// empty store each:
-		//
-		//	gawk@5.3   -> 5.4.1      gawk~5.3    -> 5.3.2
-		//	gawk^5.3   -> 5.4.1      gawk<5.4    -> 5.3.2
-		//	gawk@5.3.2 -> 5.4.1      gawk@=5.3.2 -> 5.3.2
-		//
-		// It read as a pin for as long as it existed because no 5.3.x was published
-		// for darwin: vacuous and misspelt are indistinguishable until the version
-		// you meant to select exists.
+		// Spelt "~5.4.2": in this resolver "~" is ">= the base, same major.minor"
+		// (`artifact`'s satisfies, case "~": cmpVer(v, base) >= 0 && sameN(v, base,
+		// min(len, 2))). It admits 5.4.2, 5.4.3 …, and refuses 5.4.0, 5.4.1, the
+		// whole 5.3 line, 5.5.0 and 6.0.0. A BARE version is a caret there —
+		// `gawk@5.4.2` would mean ">=5.4.2, same major" and admit 5.5 and later
+		// 5.x. TestToolchainPinsMeanWhatTheySay asks the resolver, not a string.
 		"gnu.org/gawk" + ToolchainGawk,
 		// bison provides the yacc/bison grammar compiler. autotools packages that
 		// ship a .y grammar (e.g. gettext's gettext-runtime/intl/plural.y) regenerate
