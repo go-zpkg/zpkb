@@ -224,14 +224,11 @@ func TestDigestVerifiedTriesTheSecondCandidate(t *testing.T) {
 // how an unverified pin gets written anyway.
 func TestDigestVerifiedRefusesAnotherKeysSignature(t *testing.T) {
 	key := testKey(t)
-	other, err := openpgp.NewEntity("Somebody Else", "", "else@example.test", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := secondKey(t)
 	body := tinyGz(t, "the source")
 	srv := signedServer(t, body, map[string][]byte{"/x.tar.gz.asc": detach(t, other, body, true)})
 
-	_, err = DigestVerified(srv.URL+"/x.tar.gz",
+	_, err := DigestVerified(srv.URL+"/x.tar.gz",
 		[]string{srv.URL + "/x.tar.gz.asc"}, armoredPublicKey(t, key), "")
 	if err == nil {
 		t.Fatal("a signature by an unknown key was accepted")
@@ -463,10 +460,7 @@ func TestReadKeyringRejectsAnArmoredBlockThatIsNotAKey(t *testing.T) {
 // file; it is simply not the key the author named.
 func TestDigestVerifiedRefusesTheWrongKeyInTheRightKeyring(t *testing.T) {
 	key := testKey(t)
-	other, err := openpgp.NewEntity("Somebody Else", "", "else@example.test", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := secondKey(t)
 	body := tinyGz(t, "the source")
 	ring := twoKeyRing(t, key, other)
 	srv := signedServer(t, body, map[string][]byte{"/x.tar.gz.asc": detach(t, other, body, true)})
@@ -497,10 +491,7 @@ func TestDigestVerifiedRefusesTheWrongKeyInTheRightKeyring(t *testing.T) {
 // person actually pastes.
 func TestDigestVerifiedAcceptsTheNamedKey(t *testing.T) {
 	key := testKey(t)
-	other, err := openpgp.NewEntity("Somebody Else", "", "else@example.test", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	other := secondKey(t)
 	body := tinyGz(t, "the source")
 	// The wanted key SECOND, so finding it means the search walked past one.
 	ring := twoKeyRing(t, other, key)

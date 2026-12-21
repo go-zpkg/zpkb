@@ -45,10 +45,35 @@ func gnuPackage(url string) string {
 	return pkg
 }
 
-func gnuSignerUnpinned(url, pkg string) error {
+func gnuSignerUnpinned(url, pkg, seen string) error {
 	return fmt.Errorf("%w: %s was read from a GNU mirror and its digest is NOT recorded: no signer is "+
-		"declared for the GNU package %q. Add the full 40-hex fingerprint of its release key to gnuSigners "+
+		"declared for the GNU package %q%s. Add the full 40-hex fingerprint of its release key to gnuSigners "+
 		"in fetch/gnu-signers.go, taken from the package's release announcement "+
 		"(the mail that announces the release, which quotes the signing key's fingerprint), "+
-		"or pin the sha256 in the recipe", ErrGNUSignerUnpinned, url, pkg)
+		"or pin the sha256 in the recipe", ErrGNUSignerUnpinned, url, pkg, seen)
+}
+
+// signerSeen describes, for an error message only, who the detached signature
+// next to url says made it: the issuer key id and, when the signature carries
+// one, the issuer fingerprint. It is the input for finding the package's
+// release announcement, and it declares nothing: a signature the mirror serves
+// is the mirror's claim, which is why the signer must come from an announcement
+// and never from here. It is empty when the signature cannot be read.
+func signerSeen(url string) string {
+	// A signature that could not be read leaves sig empty, which does not parse
+	// as one: the one check below answers for both failures.
+	_, sig, _ := firstSignatureMax([]string{url + ".sig"}, maxGNUSig)
+	sigs, err := parseDetachedSigs(sig)
+	if err != nil {
+		return ""
+	}
+	var parts []string
+	for _, s := range sigs {
+		p := fmt.Sprintf("key id %016X", *s.IssuerKeyId)
+		if len(s.IssuerFingerprint) > 0 {
+			p += fmt.Sprintf(", fingerprint %X", s.IssuerFingerprint)
+		}
+		parts = append(parts, p)
+	}
+	return " (its .sig names the issuer " + strings.Join(parts, "; ") + ")"
 }

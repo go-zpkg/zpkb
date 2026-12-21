@@ -882,23 +882,34 @@ are refused (`SOURCE-DIGEST-MISMATCH`), including from a mirror, which is never
 retried against the upstream. Both commands declare the known digest (the
 recipe's `sha256` pin, or the digest the lock recorded) before the download, so
 when ftp.gnu.org does not answer a PINNED GNU source is read from a mirror and
-held to that digest; other bytes stop the command. When ftp.gnu.org does not
-answer, `lock -sources` may learn the digest of an UNPINNED GNU source from a mirror (`zpkb sources`
-reaches the same discovery for a source its lock has no digest for), but only if
+held to that digest; other bytes stop `lock -sources`, while `zpkb sources` marks
+that source failed, goes on with the others and exits 1. When ftp.gnu.org does
+not answer, `lock -sources` may learn the digest of an UNPINNED GNU source from
+a mirror (`zpkb sources` never does: its lock declares every digest, and an
+invalid one is refused before any download), but only if
 the package has a DECLARED SIGNER (`fetch/gnu-signers.go`: a full 40-hex primary
 fingerprint per package, each taken from the maintainer's release announcement)
 and the source's GNU detached signature (`<file>.sig`, at most 8 KiB) was made
 by that key or by a signing subkey of it, verifies over the bytes received, and
 passes the policy below. A package with no declared signer is refused as
-`GNU-SIGNER-UNPINNED`; anything else that fails is `GNU-SIG-UNVERIFIED`, and
-nothing is recorded. The keyring (`fetch/gnu-keyring.gpg`, provenance in
+`GNU-SIGNER-UNPINNED` (corner case: two recipes sharing a GNU URL, the first
+unpinned and the second pinned, with ftp.gnu.org down: the unpinned one is
+refused, it fails closed); anything else that fails is `GNU-SIG-UNVERIFIED`,
+and nothing is recorded. The keyring (`fetch/gnu-keyring.gpg`, provenance in
 `fetch/gnu-keyring.SOURCE`) only supplies the declared key's bytes, and its
-sha256 is pinned in code: another keyring is refused. The policy is judged at
-the time of the run, not at the time the signature claims: an expired key, a
-key revoked for any reason, RSA under 2048 bits, DSA, a SHA-1 or MD5 digest and
-a signature dated in the future are refused. A source over 1 GiB is refused. A
-signature that does not verify stops `lock -sources`; the next mirror is not
-tried in its place. A build, which has no grant, still refuses an unpinned
+sha256 is pinned in code: another keyring is refused. The KEY's expiry is
+judged at the instant the signature says it was made (a key that lapsed after
+it signed still vouches; a signature made before the key existed or after it
+lapsed is refused); any revocation of the key, a subkey or a user ID is refused
+whatever its date (one revoked user ID beside a sound one is accepted: current
+behaviour, under review); RSA under 2048 bits, DSA, a SHA-1 or MD5 digest, a
+signature dated in the future and a signature whose own lifetime has ended
+(judged now) are refused. Limits: a key stolen after it lapsed can date a
+signature inside its validity until the keyring carries a revocation or the pin
+is removed, and a signing subkey that signed and then lapsed is refused once
+the primary key was refreshed (fails closed). A source over 1 GiB is refused. A
+signature that does not verify is listed with every other refusal of the pass,
+then `lock -sources` fails; the next mirror is not tried in its place. A build, which has no grant, still refuses an unpinned
 mirror read. The `.sig` is not necessarily served by the mirror that served the
 tarball; the declared key makes that harmless, since a signature that does not
 verify over the bytes received is refused whichever mirror it came from.
