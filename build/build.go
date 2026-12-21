@@ -533,7 +533,7 @@ func BaseToolchain() []string {
 		// went too. A libpng that BUILT under this gawk would be a libpng with no
 		// features — failing to compile is the lucky outcome.
 		//
-		// The same bug is gawk 5.4.2's NEWS entry, "Gawk should now once again
+		// Probably the same bug as gawk 5.4.2's NEWS entry, "Gawk should now once again
 		// work correctly when compiled without the GMP and MPFR libraries": our
 		// gawk is built without either. 5.4.2 was released 2026-11-16
 		// (gawk-5.4.2.tar.gz and .sig on ftp.gnu.org/gnu/gawk/), so the pin moved
